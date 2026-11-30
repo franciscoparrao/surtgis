@@ -97,8 +97,8 @@ jobs:
         if: matrix.os != 'ubuntu-latest'
         run: cargo test -p surtgis-core -p surtgis-algorithms -p surtgis-cloud -p surtgis-relief -p surtgis-colormap
 
-  # docs/book/src/reference/cli is generated from `surtgis --help`; a CLI
-  # change that does not regenerate it fails here.
+  # docs/book/src/reference/cli and its SUMMARY.md entries are generated
+  # from `surtgis --help`; a CLI change that does not regenerate them fails.
   cli-reference:
     name: CLI reference is up to date
     runs-on: ubuntu-latest
@@ -117,7 +117,7 @@ jobs:
         run: |
           SURTGIS_BIN=target/debug/surtgis bash docs/book/generate_cli_reference.sh
           git add -N docs/book/src/reference/cli
-          git diff --exit-code -- docs/book/src/reference/cli \
+          git diff --exit-code -- docs/book/src/reference/cli docs/book/src/SUMMARY.md \
             || { echo "::error::CLI reference is stale: run docs/book/generate_cli_reference.sh"; exit 1; }
 
   test-no-parallel:

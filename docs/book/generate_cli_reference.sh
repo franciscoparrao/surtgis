@@ -133,4 +133,17 @@ for cmd in "${TOP_COMMANDS[@]}"; do
     } > "$page"
 done
 
-echo "Wrote $(ls "$OUT"/*.md | wc -l) files to $OUT"
+# --- List every page under "CLI reference" in SUMMARY.md ---
+# mdBook only builds chapters listed in SUMMARY.md: without these entries the
+# per-command pages are never published and the index links lead nowhere.
+SUMMARY="$ROOT/docs/book/src/SUMMARY.md"
+entries=$(for cmd in "${TOP_COMMANDS[@]}"; do
+    printf '  - [`surtgis %s`](reference/cli/%s.md)\n' "$cmd" "$cmd"
+done)
+awk -v entries="$entries" '
+    skipping && /^  - \[`surtgis / { next }
+    { skipping = 0; print }
+    /^- \[CLI reference\]\(reference\/cli\/index\.md\)$/ { printf "%s\n", entries; skipping = 1 }
+' "$SUMMARY" > "$SUMMARY.tmp" && mv "$SUMMARY.tmp" "$SUMMARY"
+
+echo "Wrote $(ls "$OUT"/*.md | wc -l) files to $OUT and their SUMMARY.md entries"
