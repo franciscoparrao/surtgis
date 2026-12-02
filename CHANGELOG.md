@@ -8,6 +8,11 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+## [1.10.1] - 2026-12-02
+
+Cast shadows (`ray_shade`, `surtgis relief --shadows`) are no longer
+overestimated on diagonal sun azimuths, the default 315° included.
+
 ### Fixed
 
 - `ray_shade`, `cast_shadow_ray_mask` and `horizon_tan_map` read the DEM
