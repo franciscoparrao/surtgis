@@ -8,6 +8,21 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Fixed
+
+- `ray_shade`, `cast_shadow_ray_mask` and `horizon_tan_map` read the DEM
+  at a truncated position while counting one cell of distance per step:
+  on diagonal azimuths the first step landed on the diagonal cell, 1.41
+  cells away, so slopes facing away from the sun shaded themselves from
+  about 22° under a 30° sun (sun at 315°, the default) instead of 30°
+  (#153, reported with a reproduction). The terrain is now sampled
+  bilinearly at the ray's real position, with each step's stencil
+  precomputed once per call, at the same speed as before. On a 267 x 267
+  Copernicus DEM (Pedra Azul, sun 315°/30°) shadowed cells went from
+  9,159 to 2,698 against 3,136 for an independent 0.1-cell ray march
+  (Jaccard 0.34 → 0.86, no false shadows left). Narrow occluders between
+  two steps can still be missed.
+
 ## [1.10.0] - 2026-11-27
 
 Lake catchments from point lakes no longer lose the part of a lake beyond
