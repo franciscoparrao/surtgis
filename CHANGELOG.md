@@ -8,6 +8,11 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+## [1.10.2] - 2026-12-02
+
+Cast shadows no longer miss narrow occluders beside the ray, and are
+faster on diagonal suns.
+
 ### Fixed
 
 - `ray_shade`, `cast_shadow_ray_mask` and `horizon_tan_map` sample the
