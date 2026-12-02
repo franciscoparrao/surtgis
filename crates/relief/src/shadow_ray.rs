@@ -13,17 +13,20 @@
 //!
 //! Algorithm — for each interior cell with starting elevation `z0`:
 //!   ```text
-//!   step along (dr, dc) by 1 cell;
-//!   distance_world = step_index * cell_size;
-//!   required_ray_height = z0 + distance_world * tan(sun_altitude);
-//!   if terrain_at(ray_position) > required_ray_height: SHADOWED, exit;
+//!   for every point where the ray crosses a row or column line:
+//!     distance_world = distance_along_ray * cell_size;
+//!     required_ray_height = z0 + distance_world * tan(sun_altitude);
+//!     if terrain_at(ray_position) > required_ray_height: SHADOWED, exit;
 //!   ```
 //!
-//! The terrain is sampled bilinearly at the ray's real position (cell
-//! centres at integer indices). Reading the cell under a truncated position
-//! instead put a diagonal step 1.41 cells away while crediting one cell of
-//! distance, so slopes facing away from a diagonal sun shaded themselves
-//! well below the sun's altitude (issue #153).
+//! The terrain is the bilinear surface through the cell centres (integer
+//! indices), sampled at the ray's real position. Reading the cell under a
+//! truncated position instead put a diagonal step 1.41 cells away while
+//! crediting one cell of distance, so slopes facing away from a diagonal sun
+//! shaded themselves well below the sun's altitude (issue #153). Sampling at
+//! the row and column lines the ray crosses, rather than every whole cell
+//! of distance, leaves no cell centre between two samples, so a one-cell
+//! occluder beside the ray is not stepped over.
 //!
 //! Border / NaN cells are returned as NaN.
 
@@ -54,10 +57,12 @@ where
     (0..rows).map(f).collect()
 }
 
-/// One step of a ray, the same for every starting cell: the ray leaves
-/// from integer indices, so the position after `k` steps is the start plus
-/// an offset whose fractional part depends on `k` only.
+/// One sample of a ray, the same for every starting cell: the ray leaves
+/// from integer indices, so where it crosses the row and column lines
+/// depends only on its direction.
 struct Step {
+    /// Distance from the start along the ray, in cells.
+    dist: f64,
     /// Offset of the top-left of the four neighbours.
     dr0: isize,
     dc0: isize,
@@ -69,8 +74,10 @@ struct Step {
     w: [f64; 4],
 }
 
-/// Bilinear stencils for steps `1..=radius` along `(dr, dc)` cells per
-/// step (cell centres at integer indices). Offsets within 1e-9 of an
+/// Bilinear stencils at every point where a ray along the unit vector
+/// `(dr, dc)` crosses an integer row or column line, up to `radius` cells
+/// of distance, in order (cell centres at integer indices). A diagonal
+/// crossing both lines at once is one sample. Offsets within 1e-9 of an
 /// integer are snapped to it, so a cardinal ray reads exactly one cell.
 fn ray_steps(dr: f64, dc: f64, radius: usize) -> Vec<Step> {
     let split = |x: f64| {
@@ -79,11 +86,26 @@ fn ray_steps(dr: f64, dc: f64, radius: usize) -> Vec<Step> {
         let i = x.floor();
         (i as isize, x - i)
     };
-    (1..=radius)
-        .map(|k| {
-            let (dr0, fr) = split(k as f64 * dr);
-            let (dc0, fc) = split(k as f64 * dc);
+    let radius = radius as f64;
+    let mut dists = Vec::new();
+    for d in [dr.abs(), dc.abs()] {
+        if d > 1e-12 {
+            let mut k = 1.0;
+            while k / d <= radius + 1e-9 {
+                dists.push(k / d);
+                k += 1.0;
+            }
+        }
+    }
+    dists.sort_by(f64::total_cmp);
+    dists.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    dists
+        .into_iter()
+        .map(|t| {
+            let (dr0, fr) = split(t * dr);
+            let (dc0, fc) = split(t * dc);
             Step {
+                dist: t,
                 dr0,
                 dc0,
                 er: isize::from(fr > 0.0),
@@ -157,10 +179,9 @@ pub fn cast_shadow_ray_mask(
     let dr = -azimuth_rad.cos();
     let dc = azimuth_rad.sin();
 
-    // Pre-compute the per-step height increment so the inner loop just
-    // does additions rather than multiplications.
-    let height_step = cell_size * tan_alt;
+    // Climb of the ray at every sample, precomputed once per call.
     let steps = ray_steps(dr, dc, radius);
+    let climb: Vec<f64> = steps.iter().map(|s| s.dist * cell_size * tan_alt).collect();
 
     // Per-row parallel pass. Each row produces a `cols`-long vector of
     // intensities, which we then assemble into the output.
@@ -174,13 +195,9 @@ pub fn cast_shadow_ray_mask(
                 continue;
             }
 
-            // Required height grows by addition; the stencil of every step
-            // is precomputed in `steps`.
-            let mut required = z0;
-
             let mut shadowed = false;
-            for step in &steps {
-                required += height_step;
+            for (step, &rise) in steps.iter().zip(&climb) {
+                let required = z0 + rise;
                 let Some(z) = sample(dem, rows, cols, row, col, step) else {
                     break;
                 };
@@ -241,10 +258,9 @@ pub fn horizon_tan_map(dem: &Raster<f64>, azimuth_rad: f64, radius: usize) -> Re
     let dr = -azimuth_rad.cos();
     let dc = azimuth_rad.sin();
 
-    // inv_dist[k-1] = 1 / (k * cell_size). Replaces a division in the inner
-    // loop with one multiplication.
-    let inv_dist: Vec<f64> = (1..=radius).map(|k| 1.0 / (k as f64 * cell_size)).collect();
+    // 1 / distance of every sample, so the inner-loop tan is one multiply.
     let steps = ray_steps(dr, dc, radius);
+    let inv_dist: Vec<f64> = steps.iter().map(|s| 1.0 / (s.dist * cell_size)).collect();
 
     let row_results: Vec<Vec<f64>> = map_rows(rows, |row| {
         let mut out_row = vec![0.0f64; cols];
@@ -415,6 +431,67 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Issue #153 follow-up: a 5 x 5 tower, 300 m high on flat ground, under
+    /// a 30° sun at azimuth 20°. Unit steps along the ray passed beside the
+    /// tower's cells and lost 8 of its ~100 shadow cells; sampling at every
+    /// row / column crossing must not. Checked against a march written here
+    /// with 0.01-cell steps on the same bilinear surface.
+    #[test]
+    fn narrow_tower_is_not_stepped_over() {
+        use surtgis_core::GeoTransform;
+        let (n, cell) = (80usize, 30.0);
+        let (az, alt) = (20f64.to_radians(), 30f64.to_radians());
+        let mut dem = Raster::new(n, n);
+        dem.set_transform(GeoTransform::new(0.0, n as f64 * cell, cell, -cell));
+        for r in 0..n {
+            for c in 0..n {
+                let tower = (38..43).contains(&r) && (38..43).contains(&c);
+                dem.set(r, c, if tower { 300.0 } else { 0.0 }).unwrap();
+            }
+        }
+        // The shadow is about 17 cells long: 40 cells of ray cover it.
+        let mask = cast_shadow_ray_mask(&dem, az, alt, 40).unwrap();
+        let z = |r: f64, c: f64| {
+            let (r0, c0) = (r.floor(), c.floor());
+            let (fr, fc) = (r - r0, c - c0);
+            let at = |rr: f64, cc: f64| dem.get(rr as usize, cc as usize).unwrap();
+            let (r1, c1) = (
+                (r0 + 1.0).min(n as f64 - 1.0),
+                (c0 + 1.0).min(n as f64 - 1.0),
+            );
+            at(r0, c0) * (1.0 - fr) * (1.0 - fc)
+                + at(r0, c1) * (1.0 - fr) * fc
+                + at(r1, c0) * fr * (1.0 - fc)
+                + at(r1, c1) * fr * fc
+        };
+        let (dr, dc) = (-az.cos(), az.sin());
+        let (mut missed, mut false_shadow, mut shadow) = (0, 0, 0);
+        for r in 0..n {
+            for c in 0..n {
+                let z0 = dem.get(r, c).unwrap();
+                let mut fine = false;
+                for k in 1..=4_000 {
+                    let d = k as f64 * 0.01;
+                    let (pr, pc) = (r as f64 + d * dr, c as f64 + d * dc);
+                    if pr < 0.0 || pc < 0.0 || pr > (n - 1) as f64 || pc > (n - 1) as f64 {
+                        break;
+                    }
+                    if z(pr, pc) > z0 + d * cell * alt.tan() + 1e-9 {
+                        fine = true;
+                        break;
+                    }
+                }
+                let ours = mask.get(r, c).unwrap() < 0.5;
+                shadow += usize::from(fine);
+                missed += usize::from(fine && !ours);
+                false_shadow += usize::from(ours && !fine);
+            }
+        }
+        assert!(shadow > 80, "{shadow} shadow cells");
+        assert_eq!(false_shadow, 0);
+        assert!(missed <= 2, "{missed} of {shadow} shadow cells missed");
     }
 
     #[test]

@@ -8,6 +8,16 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Fixed
+
+- `ray_shade`, `cast_shadow_ray_mask` and `horizon_tan_map` sample the
+  terrain where the ray crosses each row and column line instead of every
+  whole cell of distance, so an occluder one cell beside the ray is no
+  longer stepped over (#153 follow-up): a 5 x 5 tower under a 30° sun at
+  20° lost 8 of its 101 shadow cells and now loses 1, and the shadows
+  found are all confirmed by a 0.01-cell march. It is also faster on
+  diagonal suns (2000 x 2000, sun at 315°: 3.1 s instead of 4.0–4.6 s).
+
 ## [1.10.1] - 2026-12-02
 
 Cast shadows (`ray_shade`, `surtgis relief --shadows`) are no longer
