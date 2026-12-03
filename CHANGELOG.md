@@ -8,6 +8,26 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Fixed
+
+- Cast shadows are now the exact shadow of the bilinear DEM surface.
+  Between two row / column crossings the surface along a ray is a
+  parabola whose top can rise above the ray where neither crossing does;
+  `cast_shadow_ray_mask` tests that top in closed form, and
+  `horizon_tan_map` the stationary point of the tangent and the initial
+  slope as the ray leaves the cell. On a 267 x 267 Copernicus DEM (Pedra
+  Azul, sun 315°/30°) shadowed cells went from 2,704 to 3,189 against
+  3,185 for a 0.01-cell march (Jaccard 0.85 → 0.999; the 4 left are ties
+  within 0.01 mm). A global bound on the surface's twist skips the
+  closed-form test wherever the ray is clearly above the terrain: 15–35 %
+  slower than 1.10.2 on oblique suns (2000 x 2000, sun at 315°: 3.4–4.1 s,
+  against 4.0–4.6 s for 1.10.1).
+
+### Changed
+
+- README: the GUI's algorithm tree offers 105 of the 221 algorithms; the
+  newer families are CLI, library and Python only.
+
 ## [1.10.2] - 2026-12-02
 
 Cast shadows no longer miss narrow occluders beside the ray, and are
