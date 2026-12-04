@@ -8,6 +8,11 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+## [1.10.3] - 2026-12-04
+
+Cast shadows are the exact shadow of the bilinear DEM surface: grazing
+ridges between ray samples are no longer missed.
+
 ### Fixed
 
 - Cast shadows are now the exact shadow of the bilinear DEM surface.
