@@ -1,14 +1,16 @@
 //! Strip-based GeoTIFF reader for streaming I/O.
 //!
 //! Reads GeoTIFF files one strip at a time, enabling bounded-memory
-//! processing of arbitrarily large rasters.
+//! processing of arbitrarily large rasters. Tiled GeoTIFFs (COG and most
+//! GDAL output with `TILED=YES`) are read one row of tiles at a time, so the
+//! same strip interface works for both layouts.
 
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 
 use ndarray::Array2;
-use tiff::decoder::{Decoder, DecodingResult, Limits};
+use tiff::decoder::{ChunkType, Decoder, DecodingResult, Limits};
 use tiff::tags::Tag;
 
 use crate::crs::CRS;
@@ -25,6 +27,9 @@ pub struct StripReader {
     cols: usize,
     rows_per_strip: usize,
     num_strips: usize,
+    /// For a tiled file: (tile width, tiles across). Each "strip" is then a
+    /// row of tiles, `rows_per_strip` rows tall.
+    tiles: Option<(usize, usize)>,
     transform: GeoTransform,
     crs: Option<CRS>,
     nodata: Option<f64>,
@@ -46,13 +51,21 @@ impl StripReader {
         let rows = height as usize;
         let cols = width as usize;
 
-        // Get rows per strip from chunk dimensions
-        let (_, strip_height) = decoder.chunk_dimensions();
-        let rows_per_strip = strip_height as usize;
-        let num_strips = decoder
-            .strip_count()
-            .map_err(|e| Error::Other(format!("Cannot get strip count: {}", e)))?
-            as usize;
+        // Rows per strip, or per row of tiles, from the chunk dimensions.
+        let (chunk_width, chunk_height) = decoder.chunk_dimensions();
+        let rows_per_strip = chunk_height as usize;
+        let (num_strips, tiles) = match decoder.get_chunk_type() {
+            ChunkType::Strip => {
+                let n = decoder
+                    .strip_count()
+                    .map_err(|e| Error::Other(format!("Cannot get strip count: {}", e)))?;
+                (n as usize, None)
+            }
+            ChunkType::Tile => {
+                let tw = chunk_width as usize;
+                (rows.div_ceil(rows_per_strip), Some((tw, cols.div_ceil(tw))))
+            }
+        };
 
         // Read GeoTransform from tags
         let transform = super::native::read_geotransform(&mut decoder).unwrap_or_default();
@@ -69,6 +82,7 @@ impl StripReader {
             cols,
             rows_per_strip,
             num_strips,
+            tiles,
             transform,
             crs,
             nodata,
@@ -124,13 +138,17 @@ impl StripReader {
         }
     }
 
-    /// Read a single strip as `Array2<f64>`.
+    /// Read a single strip (for a tiled file, a row of tiles) as
+    /// `Array2<f64>`.
     pub fn read_strip(&mut self, strip_idx: usize) -> Result<Array2<f64>> {
         if strip_idx >= self.num_strips {
             return Err(Error::Other(format!(
                 "Strip index {} out of range ({})",
                 strip_idx, self.num_strips
             )));
+        }
+        if let Some((tile_width, tiles_across)) = self.tiles {
+            return self.read_tile_row(strip_idx, tile_width, tiles_across);
         }
 
         let result = self
@@ -156,6 +174,47 @@ impl StripReader {
             .map_err(|e| Error::Other(format!("Array shape error: {}", e)))?;
 
         Ok(arr)
+    }
+
+    /// Assemble row `tile_row` of a tiled file from its tiles. Edge tiles come
+    /// back from the decoder without their padding.
+    fn read_tile_row(
+        &mut self,
+        tile_row: usize,
+        tile_width: usize,
+        tiles_across: usize,
+    ) -> Result<Array2<f64>> {
+        let strip_rows = self.rows_in_strip(tile_row);
+        let mut out = Array2::<f64>::from_elem((strip_rows, self.cols), f64::NAN);
+        for tc in 0..tiles_across {
+            let idx = (tile_row * tiles_across + tc) as u32;
+            let (w, h) = self.decoder.chunk_data_dimensions(idx);
+            let (w, h) = (w as usize, h as usize);
+            let data = decode_to_f64(
+                self.decoder
+                    .read_chunk(idx)
+                    .map_err(|e| Error::Other(format!("Cannot read tile {}: {}", idx, e)))?,
+            );
+            if data.len() < w * h || h < strip_rows {
+                return Err(Error::Other(format!(
+                    "Tile {} has {} values for {}x{}, expected {} rows",
+                    idx,
+                    data.len(),
+                    w,
+                    h,
+                    strip_rows
+                )));
+            }
+            // `w` is the row stride of `data`; copy only the columns that
+            // fall inside the image.
+            let c0 = tc * tile_width;
+            let copy = w.min(self.cols - c0);
+            for r in 0..strip_rows {
+                out.slice_mut(ndarray::s![r, c0..c0 + copy])
+                    .assign(&ndarray::ArrayView1::from(&data[r * w..r * w + copy]));
+            }
+        }
+        Ok(out)
     }
 
     /// Read a range of rows (may span multiple strips).

@@ -1343,3 +1343,57 @@ fn lake_catchment_point_lake_water_mask_fallback() {
     let lake: f64 = row["lake_area_km2"].parse().unwrap();
     assert!((lake - 0.0009).abs() < 1e-6, "lake {lake}");
 }
+
+/// `terrain tpi --max-memory` on a tiled GeoTIFF (DEFLATE + PREDICTOR=3,
+/// edge tiles cut). The size estimate and the streaming reader both used to
+/// reject tiled files ("Cannot get strip count ... got Tile", reported from
+/// gem15-salado); the streaming result must equal the in-memory one.
+#[test]
+fn tpi_streams_a_tiled_geotiff() {
+    let input = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../core/tests/fixtures/tiled_deflate_pred3.tif");
+    let dir = tempfile::tempdir().unwrap();
+    let (batch, stream) = (dir.path().join("batch.tif"), dir.path().join("stream.tif"));
+    surtgis_cmd()
+        // Streaming output is always Float32: compare at that precision.
+        .args(["--output-dtype", "f32", "terrain", "tpi", "-r", "2"])
+        .arg(&input)
+        .arg(&batch)
+        .assert()
+        .success();
+    surtgis_cmd()
+        .args([
+            "--output-dtype",
+            "f32",
+            "--max-memory",
+            "1K",
+            "terrain",
+            "tpi",
+            "-r",
+            "2",
+        ])
+        .arg(&input)
+        .arg(&stream)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("streaming"));
+    let a: Raster<f64> = surtgis_core::io::read_geotiff(&batch, None).unwrap();
+    let b: Raster<f64> = surtgis_core::io::read_geotiff(&stream, None).unwrap();
+    assert_eq!(a.shape(), b.shape());
+    // Rows within r of the top and bottom edge differ by policy: batch
+    // leaves them nodata, streaming fills them from the partial window (the
+    // same documented difference as the WindowAlgorithm parity tests).
+    let (rows, cols) = a.shape();
+    let mut valid = 0;
+    for r in 2..rows - 2 {
+        for c in 0..cols {
+            let (x, y) = (a.get(r, c).unwrap(), b.get(r, c).unwrap());
+            assert!(
+                x == y || (x.is_nan() && y.is_nan()),
+                "({r},{c}): {x} vs {y}"
+            );
+            valid += usize::from(x.is_finite());
+        }
+    }
+    assert!(valid > 500, "{valid} valid cells");
+}
