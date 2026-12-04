@@ -26,7 +26,12 @@
 //! shaded themselves well below the sun's altitude (issue #153). Sampling at
 //! the row and column lines the ray crosses, rather than every whole cell
 //! of distance, leaves no cell centre between two samples, so a one-cell
-//! occluder beside the ray is not stepped over.
+//! occluder beside the ray is not stepped over. Between two crossings the
+//! ray stays in one grid square, where the bilinear surface along it is a
+//! parabola; where that parabola is concave its maximum inside the segment
+//! is checked too, in closed form, so a ridge that rises above the ray
+//! between two crossings is not missed either. The result is the exact
+//! shadow of the bilinear surface.
 //!
 //! Border / NaN cells are returned as NaN.
 
@@ -63,6 +68,12 @@ where
 struct Step {
     /// Distance from the start along the ray, in cells.
     dist: f64,
+    /// Distance of the previous sample (0 for the first): the segment
+    /// `prev..dist` lies in one grid square.
+    prev: f64,
+    /// Offset of that square's top-left cell centre.
+    sq_r0: isize,
+    sq_c0: isize,
     /// Offset of the top-left of the four neighbours.
     dr0: isize,
     dc0: isize,
@@ -99,13 +110,19 @@ fn ray_steps(dr: f64, dc: f64, radius: usize) -> Vec<Step> {
     }
     dists.sort_by(f64::total_cmp);
     dists.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    let prevs: Vec<f64> = std::iter::once(0.0).chain(dists.iter().copied()).collect();
     dists
         .into_iter()
-        .map(|t| {
+        .zip(prevs)
+        .map(|(t, prev)| {
             let (dr0, fr) = split(t * dr);
             let (dc0, fc) = split(t * dc);
+            let mid = 0.5 * (prev + t);
             Step {
                 dist: t,
+                prev,
+                sq_r0: (mid * dr).floor() as isize,
+                sq_c0: (mid * dc).floor() as isize,
                 dr0,
                 dc0,
                 er: isize::from(fr > 0.0),
@@ -154,6 +171,84 @@ fn sample(
     Some(z)
 }
 
+/// The bilinear surface along the segment ending at `s`, as
+/// `z(t) = a + b t + c t²` in the distance `t` (cells) from `(row, col)`.
+/// `None` when the segment's square is not inside the grid or a corner is
+/// nodata, or when the ray runs along a grid axis (`c = 0`: the surface is
+/// linear on the segment and its samples already bound it).
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn segment_quad(
+    dem: &Raster<f64>,
+    rows: usize,
+    cols: usize,
+    row: usize,
+    col: usize,
+    s: &Step,
+    dr: f64,
+    dc: f64,
+) -> Option<(f64, f64, f64)> {
+    if dr.abs() < 1e-12 || dc.abs() < 1e-12 {
+        return None;
+    }
+    let r0 = row as isize + s.sq_r0;
+    let c0 = col as isize + s.sq_c0;
+    if r0 < 0 || c0 < 0 || r0 + 1 >= rows as isize || c0 + 1 >= cols as isize {
+        return None;
+    }
+    let (r0, c0) = (r0 as usize, c0 as usize);
+    // SAFETY: r0 + 1 < rows and c0 + 1 < cols by the check above.
+    let (z00, z01, z10, z11) = unsafe {
+        (
+            dem.get_unchecked(r0, c0),
+            dem.get_unchecked(r0, c0 + 1),
+            dem.get_unchecked(r0 + 1, c0),
+            dem.get_unchecked(r0 + 1, c0 + 1),
+        )
+    };
+    let k = z00 - z01 - z10 + z11;
+    if k.is_nan() {
+        return None;
+    }
+    // u = t dr - sq_r0, v = t dc - sq_c0 inside the square.
+    let (au, av) = (-(s.sq_r0 as f64), -(s.sq_c0 as f64));
+    let a = z00 + (z10 - z00) * au + (z01 - z00) * av + k * au * av;
+    let b = (z10 - z00) * dr + (z01 - z00) * dc + k * (au * dc + av * dr);
+    Some((a, b, k * dr * dc))
+}
+
+/// Per-sample bound on how far the surface can rise above the chord
+/// between two samples: on a segment of length `Δt` the parabola's excess
+/// is at most `|k dr dc| Δt² / 4`, with `|k|` bounded by the largest
+/// `|z00 - z01 - z10 + z11|` of the grid (computed once, no extra memory).
+/// Lets the loops skip the four-corner read wherever the ray is clearly
+/// above the terrain at both ends of the segment.
+fn segment_excess(dem: &Raster<f64>, steps: &[Step], dr: f64, dc: f64) -> Vec<f64> {
+    let (rows, cols) = dem.shape();
+    let mut kmax = 0.0f64;
+    if dr.abs() >= 1e-12 && dc.abs() >= 1e-12 {
+        for r in 0..rows.saturating_sub(1) {
+            for c in 0..cols.saturating_sub(1) {
+                // SAFETY: r + 1 < rows and c + 1 < cols.
+                let k = unsafe {
+                    dem.get_unchecked(r, c)
+                        - dem.get_unchecked(r, c + 1)
+                        - dem.get_unchecked(r + 1, c)
+                        + dem.get_unchecked(r + 1, c + 1)
+                };
+                if k.abs() > kmax {
+                    kmax = k.abs();
+                }
+            }
+        }
+    }
+    let w = kmax * (dr * dc).abs() / 4.0;
+    steps
+        .iter()
+        .map(|s| w * (s.dist - s.prev).powi(2))
+        .collect()
+}
+
 /// Per-cell binary shadow mask: `1.0` = lit, `0.0` = in shadow.
 ///
 /// `azimuth_rad`: 0 = N, π/2 = E (clockwise), matching the SurtGIS
@@ -181,7 +276,9 @@ pub fn cast_shadow_ray_mask(
 
     // Climb of the ray at every sample, precomputed once per call.
     let steps = ray_steps(dr, dc, radius);
-    let climb: Vec<f64> = steps.iter().map(|s| s.dist * cell_size * tan_alt).collect();
+    let climb_per_cell = cell_size * tan_alt;
+    let climb: Vec<f64> = steps.iter().map(|s| s.dist * climb_per_cell).collect();
+    let excess = segment_excess(dem, &steps, dr, dc);
 
     // Per-row parallel pass. Each row produces a `cols`-long vector of
     // intensities, which we then assemble into the output.
@@ -196,20 +293,34 @@ pub fn cast_shadow_ray_mask(
             }
 
             let mut shadowed = false;
-            for (step, &rise) in steps.iter().zip(&climb) {
-                let required = z0 + rise;
+            // Terrain minus ray at the previous sample (0 at the start).
+            let mut g_prev = 0.0f64;
+            for ((step, &rise), &ex) in steps.iter().zip(&climb).zip(&excess) {
                 let Some(z) = sample(dem, rows, cols, row, col, step) else {
                     break;
                 };
-                if z.is_nan() {
-                    // Treat nodata as non-occluder; rayshader does the
-                    // same when stepping outside the heightmap.
-                    continue;
-                }
-                if z > required {
+                // NaN (nodata) never shadows; rayshader does the same.
+                let g = z - (z0 + rise);
+                if g > 0.0 {
                     shadowed = true;
                     break;
                 }
+                // Ridge between the two samples: terrain minus ray is a
+                // parabola that rises at most `ex` above its chord. Only
+                // when that could reach the ray, and the parabola is
+                // concave, test its maximum inside the segment.
+                if g_prev.max(g) + ex > 0.0
+                    && let Some((a, b, c)) = segment_quad(dem, rows, cols, row, col, step, dr, dc)
+                    && c < 0.0
+                {
+                    let bg = b - climb_per_cell;
+                    let t = -bg / (2.0 * c);
+                    if t > step.prev && t < step.dist && a - z0 + bg * t + c * t * t > 1e-9 {
+                        shadowed = true;
+                        break;
+                    }
+                }
+                g_prev = g;
             }
             if shadowed {
                 out_row[col] = 0.0;
@@ -261,6 +372,7 @@ pub fn horizon_tan_map(dem: &Raster<f64>, azimuth_rad: f64, radius: usize) -> Re
     // 1 / distance of every sample, so the inner-loop tan is one multiply.
     let steps = ray_steps(dr, dc, radius);
     let inv_dist: Vec<f64> = steps.iter().map(|s| 1.0 / (s.dist * cell_size)).collect();
+    let excess = segment_excess(dem, &steps, dr, dc);
 
     let row_results: Vec<Vec<f64>> = map_rows(rows, |row| {
         let mut out_row = vec![0.0f64; cols];
@@ -274,10 +386,43 @@ pub fn horizon_tan_map(dem: &Raster<f64>, azimuth_rad: f64, radius: usize) -> Re
 
             let mut max_tan = 0.0f64;
 
-            for (step, &inv_d) in steps.iter().zip(&inv_dist) {
+            let mut z_prev = z0;
+            for ((step, &inv_d), &ex) in steps.iter().zip(&inv_dist).zip(&excess) {
                 let Some(z) = sample(dem, rows, cols, row, col, step) else {
                     break;
                 };
+                // Between the two samples the terrain can beat `max_tan`
+                // only if it can rise above the line at that tangent;
+                // then (z(t) - z0) / t is stationary where c t² = a - z0
+                // on the segment's parabola: evaluate it there when that
+                // point falls inside the segment.
+                let line = max_tan * cell_size;
+                let gp = z_prev - z0 - line * step.prev;
+                let gc = z - z0 - line * step.dist;
+                if !(gp.max(gc) + ex <= 0.0)
+                    && let Some((a, b, c)) = segment_quad(dem, rows, cols, row, col, step, dr, dc)
+                {
+                    // On the first segment the surface starts at z0, so the
+                    // tangent tends to the initial slope b as t -> 0: a
+                    // cell on a slope steeper than the sun shades itself.
+                    if step.prev == 0.0 {
+                        let tan = b / cell_size;
+                        if tan > max_tan {
+                            max_tan = tan;
+                        }
+                    }
+                    let t2 = (a - z0) / c;
+                    if t2 > 0.0 {
+                        let t = t2.sqrt();
+                        if t > step.prev && t < step.dist {
+                            let tan = (a - z0 + b * t + c * t * t) / (t * cell_size);
+                            if tan > max_tan {
+                                max_tan = tan;
+                            }
+                        }
+                    }
+                }
+                z_prev = z;
                 if z.is_nan() {
                     continue;
                 }
@@ -492,6 +637,80 @@ mod tests {
         assert!(shadow > 80, "{shadow} shadow cells");
         assert_eq!(false_shadow, 0);
         assert!(missed <= 2, "{missed} of {shadow} shadow cells missed");
+    }
+
+    /// Grazing rays: between two crossings the bilinear surface along the
+    /// ray is a parabola whose top can rise above the ray where neither
+    /// crossing does. On a rugged pseudo-random DEM the mask must match a
+    /// 0.005-cell march to within 1 µm (cells closer than that to grazing
+    /// are left out), and `horizon_tan_map` must agree with the mask.
+    #[test]
+    fn rugged_dem_matches_a_fine_march_and_the_horizon_map() {
+        use surtgis_core::GeoTransform;
+        let (n, cell, radius) = (40usize, 30.0, 20usize);
+        let mut dem = Raster::new(n, n);
+        dem.set_transform(GeoTransform::new(0.0, n as f64 * cell, cell, -cell));
+        let mut seed = 12345u64;
+        for r in 0..n {
+            for c in 0..n {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let noise = (seed >> 33) as f64 / (1u64 << 31) as f64;
+                dem.set(r, c, 100.0 * noise + 2.0 * (r + c) as f64).unwrap();
+            }
+        }
+        let z = |r: f64, c: f64| {
+            let (r0, c0) = (r.floor(), c.floor());
+            let (fr, fc) = (r - r0, c - c0);
+            let at = |rr: f64, cc: f64| dem.get(rr as usize, cc as usize).unwrap();
+            let (r1, c1) = (
+                (r0 + 1.0).min(n as f64 - 1.0),
+                (c0 + 1.0).min(n as f64 - 1.0),
+            );
+            at(r0, c0) * (1.0 - fr) * (1.0 - fc)
+                + at(r0, c1) * (1.0 - fr) * fc
+                + at(r1, c0) * fr * (1.0 - fc)
+                + at(r1, c1) * fr * fc
+        };
+        let alt = 35f64.to_radians();
+        let mut compared = 0;
+        for az_deg in [20.0, 315.0] {
+            let az = f64::to_radians(az_deg);
+            let (dr, dc) = (-az.cos(), az.sin());
+            let mask = cast_shadow_ray_mask(&dem, az, alt, radius).unwrap();
+            let tan_map = horizon_tan_map(&dem, az, radius).unwrap();
+            for r in 0..n {
+                for c in 0..n {
+                    let z0 = dem.get(r, c).unwrap();
+                    let mut best = f64::NEG_INFINITY;
+                    for k in 1..=(radius * 200) {
+                        let d = k as f64 * 0.005;
+                        let (pr, pc) = (r as f64 + d * dr, c as f64 + d * dc);
+                        if pr < 0.0 || pc < 0.0 || pr > (n - 1) as f64 || pc > (n - 1) as f64 {
+                            break;
+                        }
+                        best = best.max(z(pr, pc) - z0 - d * cell * alt.tan());
+                    }
+                    if best.abs() < 1e-6 {
+                        continue;
+                    }
+                    let shadow = mask.get(r, c).unwrap() < 0.5;
+                    assert_eq!(
+                        shadow,
+                        best > 0.0,
+                        "az {az_deg}° ({r},{c}): fine march max {best}"
+                    );
+                    let by_tan = alt.tan() < tan_map.get(r, c).unwrap();
+                    assert_eq!(
+                        shadow, by_tan,
+                        "az {az_deg}° ({r},{c}): mask vs horizon_tan_map"
+                    );
+                    compared += 1;
+                }
+            }
+        }
+        assert!(compared > 2000, "{compared} cells compared");
     }
 
     #[test]

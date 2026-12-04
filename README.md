@@ -199,7 +199,7 @@ Sobel edge detection, Laplacian filter.
 
 The GUI provides a SAGA-style workspace:
 
-- **Algorithm Tree** — browse 105 algorithms by category
+- **Algorithm Tree** — browse 105 of the 221 algorithms by category (terrain, hydrology, imagery, morphology, statistics, interpolation, landscape, classification, texture; temporal, fluvial, pansharpening, segmentation and embeddings are CLI, library and Python only)
 - **Property Panel** — configure parameters with type-appropriate widgets
 - **Map Canvas** — raster visualization with zoom/pan and automatic colormap
 - **Layers Panel** — manage loaded datasets
