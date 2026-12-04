@@ -195,7 +195,7 @@ Arguments:
   <OUTPUT>  Output file
 
 Options:
-  -r, --radius <RADIUS>              Neighborhood radius in cells [default: 1]
+  -r, --radius <RADIUS>              Neighborhood radius in cells: the cell minus the mean of the square (2r+1) x (2r+1) window around it, centre excluded (r = 1: 3 x 3, r = 2: 5 x 5). Cells within r of the edge are nodata, except that streaming fills the top and bottom r rows from the partial window [default: 1]
   -v, --verbose                      Verbose output
       --compress                     Compress output GeoTIFFs (deflate)
       --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)

@@ -770,8 +770,9 @@ pub enum TerrainCommands {
         output: PathBuf,
         /// Neighborhood radius in cells: the cell minus the mean of the
         /// square (2r+1) x (2r+1) window around it, centre excluded
-        /// (r = 1: 3 x 3, r = 2: 5 x 5). Border cells within r of the edge
-        /// are nodata
+        /// (r = 1: 3 x 3, r = 2: 5 x 5). Cells within r of the edge are
+        /// nodata, except that streaming fills the top and bottom r rows
+        /// from the partial window
         #[arg(short, long, default_value = "1")]
         radius: usize,
     },
