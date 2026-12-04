@@ -413,6 +413,7 @@ pub fn handle(
             output,
             mrrtf_output,
         } => {
+            in_memory_only("MRVBF", streaming, mem_limit_bytes);
             let dem = read_dem(&input)?;
             let start = Instant::now();
             let (mrvbf_r, mrrtf_r) =
@@ -1412,132 +1413,8 @@ pub fn handle(
         }
 
         TerrainCommands::All { input, outdir } => {
-            std::fs::create_dir_all(&outdir).context("Failed to create output directory")?;
-            let dem = read_dem(&input)?;
-            let start = Instant::now();
-
-            println!("Computing all terrain factors...");
-
-            let s = slope(&dem, {
-                let mut p = SlopeParams::default();
-                p.units = SlopeUnits::Degrees;
-                p.z_factor = 1.0;
-                p
-            })
-            .context("slope")?;
-            write_result(&s, &outdir.join("slope.tif"), compress)?;
-            println!("  slope.tif");
-
-            let a = aspect(&dem, AspectOutput::Degrees).context("aspect")?;
-            write_result(&a, &outdir.join("aspect.tif"), compress)?;
-            println!("  aspect.tif");
-
-            let h = hillshade(&dem, {
-                let mut p = HillshadeParams::default();
-                p.azimuth = 315.0;
-                p.altitude = 45.0;
-                p.z_factor = 1.0;
-                p.normalized = false;
-                p
-            })
-            .context("hillshade")?;
-            write_result(&h, &outdir.join("hillshade.tif"), compress)?;
-            println!("  hillshade.tif");
-
-            let n = northness(&dem).context("northness")?;
-            write_result(&n, &outdir.join("northness.tif"), compress)?;
-            println!("  northness.tif");
-
-            let e = eastness(&dem).context("eastness")?;
-            write_result(&e, &outdir.join("eastness.tif"), compress)?;
-            println!("  eastness.tif");
-
-            let c = curvature(&dem, {
-                let mut p = CurvatureParams::default();
-                p.curvature_type = CurvatureType::General;
-                p.z_factor = 1.0;
-                p
-            })
-            .context("curvature")?;
-            write_result(&c, &outdir.join("curvature.tif"), compress)?;
-            println!("  curvature.tif");
-
-            let t = tpi(&dem, {
-                let mut p = TpiParams::default();
-                p.radius = 10;
-                p
-            })
-            .context("tpi")?;
-            write_result(&t, &outdir.join("tpi.tif"), compress)?;
-            println!("  tpi.tif");
-
-            let tr = tri(&dem, {
-                let mut p = TriParams::default();
-                p.radius = 1;
-                p
-            })
-            .context("tri")?;
-            write_result(&tr, &outdir.join("tri.tif"), compress)?;
-            println!("  tri.tif");
-
-            let g = geomorphons(&dem, GeomorphonParams::default()).context("geomorphons")?;
-            write_result_u8(&g, &outdir.join("geomorphons.tif"), compress)?;
-            println!("  geomorphons.tif");
-
-            let d = dev(&dem, DevParams { radius: 10 }).context("dev")?;
-            write_result(&d, &outdir.join("dev.tif"), compress)?;
-            println!("  dev.tif");
-
-            let v = vrm(&dem, VrmParams { radius: 1 }).context("vrm")?;
-            write_result(&v, &outdir.join("vrm.tif"), compress)?;
-            println!("  vrm.tif");
-
-            let ci =
-                convergence_index(&dem, ConvergenceParams { radius: 3 }).context("convergence")?;
-            write_result(&ci, &outdir.join("convergence.tif"), compress)?;
-            println!("  convergence.tif");
-
-            let op = positive_openness(
-                &dem,
-                OpennessParams {
-                    radius: 10,
-                    directions: 8,
-                },
-            )
-            .context("openness_positive")?;
-            write_result(&op, &outdir.join("openness_positive.tif"), compress)?;
-            println!("  openness_positive.tif");
-
-            let on = negative_openness(
-                &dem,
-                OpennessParams {
-                    radius: 10,
-                    directions: 8,
-                },
-            )
-            .context("openness_negative")?;
-            write_result(&on, &outdir.join("openness_negative.tif"), compress)?;
-            println!("  openness_negative.tif");
-
-            let svf_r = sky_view_factor(
-                &dem,
-                SvfParams {
-                    radius: 10,
-                    directions: 16,
-                },
-            )
-            .context("svf")?;
-            write_result(&svf_r, &outdir.join("svf.tif"), compress)?;
-            println!("  svf.tif");
-
-            let (mrvbf_r, mrrtf_r) = mrvbf(&dem, MrvbfParams::default()).context("mrvbf")?;
-            write_result(&mrvbf_r, &outdir.join("mrvbf.tif"), compress)?;
-            write_result(&mrrtf_r, &outdir.join("mrrtf.tif"), compress)?;
-            println!("  mrvbf.tif, mrrtf.tif");
-
-            let elapsed = start.elapsed();
-            println!("\nAll terrain factors saved to: {}", outdir.display());
-            println!("  17 products, processing time: {:.2?}", elapsed);
+            in_memory_only("terrain all", streaming, mem_limit_bytes);
+            handle_terrain_all(&input, &outdir, compress)?;
         }
     }
 
@@ -1545,6 +1422,17 @@ pub fn handle(
 }
 
 /// Compute all terrain factors from DEM (public for pipeline use)
+/// Say so when `--streaming` / `--max-memory` cannot apply: the command
+/// has no streaming implementation and reads the whole DEM.
+fn in_memory_only(what: &str, streaming: bool, mem_limit_bytes: Option<u64>) {
+    if streaming || mem_limit_bytes.is_some() {
+        eprintln!(
+            "Note: {what} has no streaming implementation; --streaming / --max-memory \
+             do not apply and the whole DEM is processed in memory."
+        );
+    }
+}
+
 pub fn handle_terrain_all(
     input: &std::path::Path,
     outdir: &std::path::Path,
@@ -1555,6 +1443,10 @@ pub fn handle_terrain_all(
     let start = std::time::Instant::now();
 
     println!("Computing all terrain factors...");
+    // Each product is written and dropped before the next one is computed,
+    // so the peak is the DEM plus one product (or MRVBF's own working set),
+    // not the DEM plus every product so far (OOM on a 8692 x 6508 DEM
+    // under an 8 GB cap, reported from gem15-salado).
 
     let s = slope(&dem, {
         let mut p = SlopeParams::default();
@@ -1564,10 +1456,12 @@ pub fn handle_terrain_all(
     })
     .context("slope")?;
     write_result(&s, &outdir.join("slope.tif"), compress)?;
+    drop(s);
     println!("  slope.tif");
 
     let a = aspect(&dem, AspectOutput::Degrees).context("aspect")?;
     write_result(&a, &outdir.join("aspect.tif"), compress)?;
+    drop(a);
     println!("  aspect.tif");
 
     let h = hillshade(&dem, {
@@ -1580,14 +1474,17 @@ pub fn handle_terrain_all(
     })
     .context("hillshade")?;
     write_result(&h, &outdir.join("hillshade.tif"), compress)?;
+    drop(h);
     println!("  hillshade.tif");
 
     let n = northness(&dem).context("northness")?;
     write_result(&n, &outdir.join("northness.tif"), compress)?;
+    drop(n);
     println!("  northness.tif");
 
     let e = eastness(&dem).context("eastness")?;
     write_result(&e, &outdir.join("eastness.tif"), compress)?;
+    drop(e);
     println!("  eastness.tif");
 
     let c = curvature(&dem, {
@@ -1598,6 +1495,7 @@ pub fn handle_terrain_all(
     })
     .context("curvature")?;
     write_result(&c, &outdir.join("curvature.tif"), compress)?;
+    drop(c);
     println!("  curvature.tif");
 
     let t = tpi(&dem, {
@@ -1607,6 +1505,7 @@ pub fn handle_terrain_all(
     })
     .context("tpi")?;
     write_result(&t, &outdir.join("tpi.tif"), compress)?;
+    drop(t);
     println!("  tpi.tif");
 
     let tr = tri(&dem, {
@@ -1616,22 +1515,27 @@ pub fn handle_terrain_all(
     })
     .context("tri")?;
     write_result(&tr, &outdir.join("tri.tif"), compress)?;
+    drop(tr);
     println!("  tri.tif");
 
     let g = geomorphons(&dem, GeomorphonParams::default()).context("geomorphons")?;
     write_result_u8(&g, &outdir.join("geomorphons.tif"), compress)?;
+    drop(g);
     println!("  geomorphons.tif");
 
     let d = dev(&dem, DevParams { radius: 10 }).context("dev")?;
     write_result(&d, &outdir.join("dev.tif"), compress)?;
+    drop(d);
     println!("  dev.tif");
 
     let v = vrm(&dem, VrmParams { radius: 1 }).context("vrm")?;
     write_result(&v, &outdir.join("vrm.tif"), compress)?;
+    drop(v);
     println!("  vrm.tif");
 
     let ci = convergence_index(&dem, ConvergenceParams { radius: 3 }).context("convergence")?;
     write_result(&ci, &outdir.join("convergence.tif"), compress)?;
+    drop(ci);
     println!("  convergence.tif");
 
     let op = positive_openness(
@@ -1643,6 +1547,7 @@ pub fn handle_terrain_all(
     )
     .context("openness_positive")?;
     write_result(&op, &outdir.join("openness_positive.tif"), compress)?;
+    drop(op);
     println!("  openness_positive.tif");
 
     let on = negative_openness(
@@ -1654,6 +1559,7 @@ pub fn handle_terrain_all(
     )
     .context("openness_negative")?;
     write_result(&on, &outdir.join("openness_negative.tif"), compress)?;
+    drop(on);
     println!("  openness_negative.tif");
 
     let svf_r = sky_view_factor(
@@ -1665,11 +1571,14 @@ pub fn handle_terrain_all(
     )
     .context("svf")?;
     write_result(&svf_r, &outdir.join("svf.tif"), compress)?;
+    drop(svf_r);
     println!("  svf.tif");
 
     let (mrvbf_r, mrrtf_r) = mrvbf(&dem, MrvbfParams::default()).context("mrvbf")?;
     write_result(&mrvbf_r, &outdir.join("mrvbf.tif"), compress)?;
+    drop(mrvbf_r);
     write_result(&mrrtf_r, &outdir.join("mrrtf.tif"), compress)?;
+    drop(mrrtf_r);
     println!("  mrvbf.tif, mrrtf.tif");
 
     let elapsed = start.elapsed();

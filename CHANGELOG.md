@@ -8,6 +8,28 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Fixed
+
+- Streaming commands and the `--max-memory` size estimate failed on tiled
+  GeoTIFFs (COG, `TILED=YES`) with "Cannot get strip count ... got Tile":
+  `StripReader` only read striped files. It now reads a tiled file one row
+  of tiles at a time, so `terrain tpi --max-memory 3G` and the other
+  streaming commands work on it; the result equals the in-memory one.
+  Reported from gem15-salado on a 8692 x 6508 DEM.
+- `terrain all` kept every product it had written in memory until the end,
+  so MRVBF started with ~15 rasters still allocated and the run was killed
+  under an 8 GB cap. Each product is now dropped once written: on a
+  5000 x 5000 DEM the peak went from 4.96 GB to 2.11 GB, with identical
+  outputs. The `pipeline` commands share the same code.
+
+### Changed
+
+- `terrain mrvbf` and `terrain all` have no streaming implementation and
+  now say so when `--streaming` or `--max-memory` is given, instead of
+  ignoring them silently.
+- `terrain tpi --help` states the window: the square (2r+1) x (2r+1)
+  neighbourhood minus the centre (r = 2 is 5 x 5).
+
 ## [1.10.3] - 2026-12-04
 
 Cast shadows are the exact shadow of the bilinear DEM surface: grazing
