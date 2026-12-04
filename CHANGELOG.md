@@ -8,6 +8,11 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+## [1.10.4] - 2026-12-04
+
+Streaming commands read tiled GeoTIFFs, and `terrain all` no longer runs
+out of memory on large DEMs.
+
 ### Fixed
 
 - Streaming commands and the `--max-memory` size estimate failed on tiled
