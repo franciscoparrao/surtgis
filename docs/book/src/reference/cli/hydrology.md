@@ -36,8 +36,8 @@ Commands:
 Options:
   -v, --verbose                      Verbose output
       --compress                     Compress output GeoTIFFs (deflate)
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help
@@ -73,13 +73,13 @@ Options:
           Attribute holding the lake id (default: feature id or index)
 
       --streaming
-          Force streaming mode for large rasters (auto-detected if >500MB)
+          Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
 
       --water-mask <WATER_MASKS>
           Water raster for point lakes, repeatable, tried in order (the first with data and a water body near the point wins). A rule may follow the spec: `stac:pc:jrc-gsw:occurrence>=90` (JRC GSW, to 78°N), `stac:pc:esa-worldcover:map=80` (to 82.75°N)
 
       --max-memory <MAX_MEMORY>
-          Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+          Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
 
       --water-value <WATER_VALUE>
           Water value for --water-mask specs without a rule (WorldCover: 80)
@@ -160,8 +160,8 @@ Options:
       --min-slope <MIN_SLOPE>        Minimum slope to enforce [default: 1e-5]
   -v, --verbose                      Verbose output
       --compress                     Compress output GeoTIFFs (deflate)
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help
@@ -181,8 +181,8 @@ Arguments:
 Options:
   -v, --verbose                      Verbose output
       --compress                     Compress output GeoTIFFs (deflate)
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help
@@ -204,8 +204,8 @@ Options:
       --weights <RASTER>             Weight raster on the same grid: each cell receives the sum of the weights of every cell upstream of it (susceptible source area, runoff, sediment or pollutant load). NaN/nodata weights contribute nothing but still pass flow through. Read as f32
       --compress                     Compress output GeoTIFFs (deflate)
       --include-self                 Add each cell's own weight (1 without --weights) to its result. This is the convention of terra::flowAccumulation and WhiteboxTools; without it a headwater cell is 0
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help
@@ -226,8 +226,8 @@ Options:
       --pour-points <POUR_POINTS>    Pour points as "row,col;row,col;..."
   -v, --verbose                      Verbose output
       --compress                     Compress output GeoTIFFs (deflate)
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help
@@ -248,8 +248,8 @@ Options:
       --epsilon <EPSILON>            Minimum slope epsilon [default: 0.0001]
   -v, --verbose                      Verbose output
       --compress                     Compress output GeoTIFFs (deflate)
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help
@@ -272,8 +272,8 @@ Options:
       --compress                     Compress output GeoTIFFs (deflate)
       --max-length <MAX_LENGTH>      Maximum breach length (cells) [default: 1000]
       --fill-remaining               Fill remaining unfilled depressions
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help
@@ -293,8 +293,8 @@ Arguments:
 Options:
   -v, --verbose                      Verbose output
       --compress                     Compress output GeoTIFFs (deflate)
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help
@@ -314,8 +314,8 @@ Arguments:
 Options:
   -v, --verbose                      Verbose output
       --compress                     Compress output GeoTIFFs (deflate)
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help
@@ -336,8 +336,8 @@ Options:
       --exponent <EXPONENT>          Flow partition exponent [default: 1.1]
   -v, --verbose                      Verbose output
       --compress                     Compress output GeoTIFFs (deflate)
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help
@@ -358,8 +358,8 @@ Options:
       --method <METHOD>              Flow routing method for the accumulation step [default: d8] [possible values: d8, dinf, mfd]
   -v, --verbose                      Verbose output
       --compress                     Compress output GeoTIFFs (deflate)
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help
@@ -380,8 +380,8 @@ Options:
       --threshold <THRESHOLD>        Stream extraction threshold (contributing cells) [default: 1000]
   -v, --verbose                      Verbose output
       --compress                     Compress output GeoTIFFs (deflate)
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help
@@ -419,10 +419,10 @@ Options:
           Treat `input` as a pre-computed flow_accumulation raster and skip the DEM → fdir → facc recomputation. Use when you already have flow_dir/acc and want the resulting `stream-network` to be topologically consistent with them
 
       --streaming
-          Force streaming mode for large rasters (auto-detected if >500MB)
+          Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
 
       --max-memory <MAX_MEMORY>
-          Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+          Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
 
       --output-dtype <OUTPUT_DTYPE>
           Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN)
@@ -453,8 +453,8 @@ Options:
   -v, --verbose                      Verbose output
       --cell-size <CELL_SIZE>        [default: 1.0]
       --compress                     Compress output GeoTIFFs (deflate)
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help
@@ -472,8 +472,8 @@ Options:
   -v, --verbose                      Verbose output
       --compress                     Compress output GeoTIFFs (deflate)
       --watersheds <WATERSHEDS>      Watershed raster (i32 IDs)
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help
@@ -495,8 +495,8 @@ Options:
       --compress                     Compress output GeoTIFFs (deflate)
       --flow-acc <FLOW_ACC>          Flow accumulation raster
       --flow-dir <FLOW_DIR>          D8 flow direction raster
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --threshold <THRESHOLD>        Stream threshold (flow accumulation cells) [default: 1000]
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
@@ -517,8 +517,8 @@ Options:
       --cell-size <CELL_SIZE>        [default: 1.0]
   -v, --verbose                      Verbose output
       --compress                     Compress output GeoTIFFs (deflate)
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help
@@ -540,8 +540,8 @@ Options:
       --cell-size <CELL_SIZE>        [default: 1.0]
       --compress                     Compress output GeoTIFFs (deflate)
       --output <OUTPUT>              Optional output raster mapping each basin to its Melton ratio
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help
@@ -570,9 +570,9 @@ Options:
       --collapse-height <COLLAPSE_HEIGHT>
           Collapse height added to the source elevation to set the apex [default: 0.0]
       --streaming
-          Force streaming mode for large rasters (auto-detected if >500MB)
+          Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
       --max-memory <MAX_MEMORY>
-          Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+          Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>
           Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance
@@ -597,10 +597,10 @@ Options:
   -v, --verbose                        Verbose output
       --compress                       Compress output GeoTIFFs (deflate)
       --source <SOURCE>                Source cell(s) as "row,col" (multiple separated by ';'). Seed proximal CHANNEL cells, not the summit — a summit cell's D8 descent often runs down the wrong drainage. Sources route independently and the footprint is their union
-      --streaming                      Force streaming mode for large rasters (auto-detected if >500MB)
+      --streaming                      Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
       --volume <VOLUME>                Flow volume in m³ (applied to each source)
       --flow-type <FLOW_TYPE>          Flow type preset: lahar | debris-flow | rock-avalanche [default: lahar]
-      --max-memory <MAX_MEMORY>        Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --max-memory <MAX_MEMORY>        Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>    Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --spread-aspect <SPREAD_ASPECT>  Override the lateral-spread aspect ratio (width:depth). Omit to use the preset default; 0 = canonical fill-to-area-A (long thin ribbons)
       --no-provenance                  Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
@@ -622,8 +622,8 @@ Options:
   -v, --verbose                      Verbose output
       --compress                     Compress output GeoTIFFs (deflate)
       --threshold <THRESHOLD>        Stream threshold [default: 1000]
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help

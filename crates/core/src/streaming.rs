@@ -188,9 +188,11 @@ impl StripProcessor {
                 origin_y,
                 pixel_height,
             });
-            algorithm.process_chunk_geo(
+            process_in_blocks(
+                algorithm,
                 &input,
                 &mut output,
+                radius,
                 nodata,
                 cell_size_x,
                 cell_size_y,
@@ -202,6 +204,82 @@ impl StripProcessor {
         })?;
 
         Ok((rows, cols))
+    }
+}
+
+/// Smallest block, in output rows, that [`process_in_blocks`] hands to one
+/// thread. Small enough to give a 256-row strip ~16 blocks, large enough
+/// that copying the halo stays a small fraction of the work.
+const MIN_BLOCK_ROWS: usize = 16;
+
+/// Run `algorithm` over one padded strip, split into row blocks that are
+/// processed in parallel (with the `parallel` feature).
+///
+/// `input` holds `output.nrows() + 2 * radius` rows, output rows centred.
+/// Each block gets its own copy of its rows plus the halo, so every output
+/// cell sees exactly the window it would see in a single call: the result
+/// is bit-identical to calling `process_chunk_geo` once on the whole strip,
+/// because a `WindowAlgorithm`'s output row depends only on the input rows
+/// within `radius` of it. `geo_ctx.row_offset` is shifted per block so
+/// latitude-dependent cell sizes stay correct.
+///
+/// Until v1.10.4 the whole strip ran on one thread, so the streaming path
+/// (every terrain command on a raster above 500 MB) ignored the thread
+/// count.
+#[allow(clippy::too_many_arguments)]
+fn process_in_blocks<A: WindowAlgorithm>(
+    algorithm: &A,
+    input: &Array2<f64>,
+    output: &mut Array2<f64>,
+    radius: usize,
+    nodata: Option<f64>,
+    cell_size_x: f64,
+    cell_size_y: f64,
+    geo_ctx: Option<GeoRowContext>,
+) {
+    let out_rows = output.nrows();
+    let cols = output.ncols();
+    let block = MIN_BLOCK_ROWS.max(2 * radius);
+    if out_rows < 2 * block {
+        algorithm.process_chunk_geo(input, output, nodata, cell_size_x, cell_size_y, geo_ctx);
+        return;
+    }
+
+    let run_block = |start: usize| {
+        let end = (start + block).min(out_rows);
+        let sub_in = input
+            .slice(ndarray::s![start..end + 2 * radius, ..])
+            .to_owned();
+        let mut sub_out = Array2::<f64>::from_elem((end - start, cols), f64::NAN);
+        let sub_geo = geo_ctx.map(|g| GeoRowContext {
+            row_offset: g.row_offset + start,
+            ..g
+        });
+        algorithm.process_chunk_geo(
+            &sub_in,
+            &mut sub_out,
+            nodata,
+            cell_size_x,
+            cell_size_y,
+            sub_geo,
+        );
+        (start, sub_out)
+    };
+
+    let starts: Vec<usize> = (0..out_rows).step_by(block).collect();
+    #[cfg(feature = "parallel")]
+    let blocks: Vec<(usize, Array2<f64>)> = {
+        use ndarray::parallel::prelude::*;
+        starts.into_par_iter().map(run_block).collect()
+    };
+    #[cfg(not(feature = "parallel"))]
+    let blocks: Vec<(usize, Array2<f64>)> = starts.into_iter().map(run_block).collect();
+
+    for (start, sub_out) in blocks {
+        let n = sub_out.nrows();
+        output
+            .slice_mut(ndarray::s![start..start + n, ..])
+            .assign(&sub_out);
     }
 }
 

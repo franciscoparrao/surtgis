@@ -20,8 +20,8 @@ Commands:
 Options:
   -v, --verbose                      Verbose output
       --compress                     Compress output GeoTIFFs (deflate)
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help
@@ -70,10 +70,10 @@ Options:
           Cell size override in metres. Default: read from the raster transform. Required when the input does not declare a projected CRS; not used to override an existing transform
 
       --streaming
-          Force streaming mode for large rasters (auto-detected if >500MB)
+          Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
 
       --max-memory <MAX_MEMORY>
-          Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+          Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
 
       --output-dtype <OUTPUT_DTYPE>
           Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN)
@@ -136,13 +136,13 @@ Options:
           [default: 1e6]
 
       --streaming
-          Force streaming mode for large rasters (auto-detected if >500MB)
+          Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
 
       --cell-size-m <CELL_SIZE_M>
           Cell size override in metres. Defaults to the raster transform's pixel size
 
       --max-memory <MAX_MEMORY>
-          Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+          Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
 
       --output-dtype <OUTPUT_DTYPE>
           Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN)
@@ -211,10 +211,10 @@ Options:
           [default: 1.0]
 
       --streaming
-          Force streaming mode for large rasters (auto-detected if >500MB)
+          Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
 
       --max-memory <MAX_MEMORY>
-          Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+          Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
 
       --min-magnitude-m <MIN_MAGNITUDE_M>
           Minimum elevation magnitude across the knickpoint window (metres). Default 10 m
@@ -299,10 +299,10 @@ Options:
           [default: 200]
 
       --streaming
-          Force streaming mode for large rasters (auto-detected if >500MB)
+          Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
 
       --max-memory <MAX_MEMORY>
-          Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+          Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
 
       --min-basin-cells <MIN_BASIN_CELLS>
           Minimum basin stream-cell count to attempt an estimate. Default 30
@@ -371,13 +371,13 @@ Options:
           Cell size override in metres
 
       --streaming
-          Force streaming mode for large rasters (auto-detected if >500MB)
+          Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
 
       --keep-crs
           Preserve the source raster's CRS in the GeoJSON output and declare it via a legacy `crs` member. Default: reproject to WGS84 (RFC 7946 compliant)
 
       --max-memory <MAX_MEMORY>
-          Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+          Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
 
       --output-dtype <OUTPUT_DTYPE>
           Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN)

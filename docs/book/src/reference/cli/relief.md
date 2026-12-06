@@ -18,9 +18,9 @@ Options:
   -v, --verbose                      Verbose output
       --compress                     Compress output GeoTIFFs (deflate)
       --sun-azimuth <SUN_AZIMUTH>    Sun azimuth in degrees (0 = North, clockwise) [default: 315]
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
       --sun-altitude <SUN_ALTITUDE>  Sun altitude in degrees above the horizon [default: 45]
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --shadows                      Enable ray-traced cast shadows
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --soft <SOFT>                  Number of sun samples for the soft-shadow penumbra (>=2 enables soft shadows). Default 1 = hard shadows [default: 1]

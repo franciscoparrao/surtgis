@@ -8,6 +8,26 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Fixed
+
+- Terrain commands streamed every file larger than 500 MB, whatever the
+  free RAM, and the streaming path ran on one thread, so a 20,000 x 20,000
+  DEM took the same time with 1 or 12 threads. They now stream only when
+  the in-memory path would not fit: its working set (24 B per cell) is
+  compared with `--max-memory` when given, which can now raise the limit
+  as well as lower it, or else with 70 % of the available RAM (on Linux,
+  `MemAvailable` capped by the process's cgroup v2 limit, so a job under
+  systemd-run, Docker or Slurm is not killed). On a 20K DEM with 12
+  threads (Ryzen 7 1700X, 23 GB): slope 21.6 s -> 7.4 s, aspect
+  25.1 s -> 7.7 s, hillshade 14.0 s -> 6.6 s, at 9 GB of RAM instead of
+  0.13 GB. Found by the independent 2026 benchmark
+  (`benchmarks/bench26/`).
+- The streaming path (`StripProcessor`) now splits each strip into row
+  blocks processed in parallel; the output is bit-identical to the
+  single-call result. The gain is small (20K slope with `--streaming`:
+  20-31 s -> 19.9 s with 12 threads) because that path is bound by its
+  sequential read and write.
+
 ## [1.10.4] - 2026-12-04
 
 Streaming commands read tiled GeoTIFFs, and `terrain all` no longer runs

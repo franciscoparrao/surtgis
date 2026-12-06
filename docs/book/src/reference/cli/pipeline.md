@@ -18,8 +18,8 @@ Commands:
 Options:
   -v, --verbose                      Verbose output
       --compress                     Compress output GeoTIFFs (deflate)
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help
@@ -38,9 +38,9 @@ Options:
       --compress                     Compress output GeoTIFFs (deflate)
       --s2 <S2>                      S2 source: "sentinel-2-l2a" or "earth-search" or "skip"
       --bbox <BBOX>                  Bounding box: "west,south,east,north"
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
       --datetime <DATETIME>          Date range: "YYYY-MM-DD/YYYY-MM-DD"
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --outdir <OUTDIR>              Output directory (will be created)
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --max-scenes <MAX_SCENES>      Max scenes for S2 (default: 12) [default: 12]
@@ -65,8 +65,8 @@ Options:
       --compress                     Compress output GeoTIFFs (deflate)
       --skip-hydrology               Skip hydrology features (faster)
       --extras                       Include extra features (valley depth, surface area ratio, landform, wind exposure, accumulation zones)
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help
@@ -85,9 +85,9 @@ Options:
       --bbox <BBOX>                  Bounding box: west,south,east,north
       --compress                     Compress output GeoTIFFs (deflate)
       --collection <COLLECTION>      Collection (e.g. "sentinel-2-l2a", "landsat-c2-l2")
-      --streaming                    Force streaming mode for large rasters (auto-detected if >500MB)
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
       --datetime <DATETIME>          Date range: "YYYY-MM-DD/YYYY-MM-DD"
-      --max-memory <MAX_MEMORY>      Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --interval <INTERVAL>          Temporal interval: "monthly", "biweekly", "weekly", "quarterly", "yearly", or custom days [default: monthly]
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --index <INDEX>                Spectral index to compute: ndvi, ndwi, mndwi, nbr, savi, evi, evi2, bsi, ndbi, ndmi, ndsi, gndvi, ngrdi, ndre, msavi

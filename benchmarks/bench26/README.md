@@ -1,0 +1,121 @@
+# Independent 2026 benchmark (bench26)
+
+Performance of SurtGIS against GDAL, GRASS, WhiteboxTools, TauDEM and SAGA,
+every tool driven through its own command line. The accuracy study
+(Prescott et al. 2025 analytical routing cases, metamorphic tests) is a
+separate step and is not in this folder yet.
+
+## Machine
+
+Node `lidic` (LIDIC, UNSL): AMD Ryzen 7 1700X, 8 cores / 16 threads, 23 GB
+RAM, Ubuntu 18.04, glibc 2.27. Thread levels 1, 4, 8, 12 (12 stays under the
+node's usage cap; above 8 it relies on SMT). Times measured there are not
+mixed with times from other machines.
+
+## Tools and environments (micromamba, conda-forge)
+
+| Tool | Version | Environment | Note |
+|---|---|---|---|
+| SurtGIS | 1.10.4 (git v1.10.4-1-g81c98b2) | `bench26` | built on the node with the release feature set `cloud,zarr,projections,server,ecw` |
+| GDAL | 3.13.3 | `bench26` | |
+| WhiteboxTools | 2.4.0 | `bench26` | binary fetched by the `whitebox` 2.3.6 wrapper |
+| GRASS | 8.5.0 | `bench26-grass` | links GDAL 3.12.3 (GRASS 8.5 pins it) |
+| TauDEM | 5.3.8 | `bench26-taudem` | GDAL 3.6.4 and MPICH 4.3.1 (only builds available) |
+| SAGA | 9.14.3 | `bench26-saga` | built from source (sha256 `e2c92b1c…904b3ff`), no GUI, GDAL 3.13.3 |
+
+Three environments are needed because the tools pin incompatible GDAL builds.
+GDAL only does I/O in GRASS, TauDEM and SAGA.
+
+## Inputs
+
+The fBm DEMs of the EMS paper (`benchmarks/results/dems/fbm_{N}_raw.tif`,
+uncompressed Float32, 10 m, EPSG:32719), N = 1000, 5000, 10000, 20000.
+
+| File | sha256 |
+|---|---|
+| fbm_1000_raw.tif | `4112af8bb4bcf20c6e92902c4216a366ff2d437c91d3d5bba0a58d516433193f` |
+| fbm_5000_raw.tif | `16c1389bdb5fe8edd5318f963e5dce81563be8060d8b3bbf54a6effd88141c9c` |
+| fbm_10000_raw.tif | `78bbcbdfc62ac9350b16dcf91e4b8207420c6915b0d8617e7ca320c9ebb8df96` |
+| fbm_20000_raw.tif | `7cff3cae4784f779a57b36800531916c7f89e3acae4d2cc90472837fb2606565` |
+
+The same hashes were checked on the node after the copy.
+
+Flow accumulation starts from one depression-filled DEM per size, made with
+SurtGIS `priority-flood --epsilon 0.001` (not timed). The default epsilon
+(1e-4 m) is below the Float32 step at ~2000 m (1.2e-4 m): after rounding,
+19,575 interior cells of fbm_1000 had no lower neighbour, and each tool
+resolved those flats its own way. With 1e-3 there are none.
+
+## Protocol
+
+* Wall time of the full command (read, compute, write) with
+  `time.perf_counter`, warm page cache, 1 warm-up run per configuration,
+  then 5 runs (sizes below 10K) or 3 runs (10K and 20K). Report the median.
+* Peak memory: the larger of the process-tree RSS sum sampled every 20 ms
+  (counts all MPI ranks and GRASS modules) and the kernel's `ru_maxrss`
+  from `wait4` (catches runs shorter than one sample).
+* Threads set with each tool's own option plus `OMP_NUM_THREADS`. Pairs without
+  an option run at 1 thread only: GDAL (`gdaldem`), GRASS `r.relief`,
+  `r.fill.dir`, `r.watershed`.
+* Before each configuration the harness waits until fewer than 1 core is busy
+  (other users) and records the reading.
+* Limits: 1 h per run, 20 GB tree RSS. A failure stops larger sizes for that
+  tool, algorithm and thread count.
+
+## Commands per algorithm
+
+| Algorithm | SurtGIS | GDAL | GRASS | WhiteboxTools | TauDEM | SAGA |
+|---|---|---|---|---|---|---|
+| slope | `terrain slope` | `gdaldem slope -compute_edges` | `r.slope.aspect slope=` | `Slope` | — | `ta_morphometry 0 -METHOD 2` (Horn) |
+| aspect | `terrain aspect` | `gdaldem aspect -compute_edges` | `r.slope.aspect -n aspect=` | `Aspect` | — | same tool, must also write slope |
+| hillshade | `terrain hillshade` | `gdaldem hillshade -compute_edges` | `r.relief` | `Hillshade` | — | `ta_lighting 0` |
+| fill | `hydrology priority-flood` | — | `r.fill.dir` | `FillDepressions` | `pitremove` | `ta_preprocessor 4` (Wang & Liu) |
+| D8 accumulation | `flow-direction` + `flow-accumulation` | — | `r.watershed -s` | `D8FlowAccumulation` | `d8flowdir` + `aread8 -nc` | `ta_hydrology 0 -METHOD 0` |
+
+SurtGIS writes Float32 (`--output-dtype f32`) like the other tools, and keeps
+its default provenance record (input hashing), which costs it time.
+
+GRASS links the input with `r.external` and exports with
+`r.out.gdal -f type=Float32`. `r.external.out` would avoid the export copy,
+but in the conda-forge GRASS 8.5.0 build it carries the interface of
+`r.external` (checked 2026-12-05).
+
+## Output agreement on fbm_1000 (sanity check, `check_outputs.py`)
+
+Interior cells (2-cell border dropped).
+
+* Slope and aspect: SurtGIS, GRASS and SAGA agree with GDAL to 1e-4°
+  (RMSE). WhiteboxTools differs by 4.6° RMSE in slope (it uses a different
+  derivative method), as reported in the EMS paper.
+* Hillshade: each tool uses another scale (GDAL and SurtGIS 0-255,
+  r = 0.99999; WhiteboxTools 0-32767; SAGA an angle in radians).
+* Fill: TauDEM matches SurtGIS within 5 mm. SAGA keeps a 0.1° minimum
+  slope (+1.1 m RMSE). `r.fill.dir` leaves cells far below the reference
+  minimum (probably one pass does not fill every depression).
+* D8 accumulation, against SurtGIS + 1 (SurtGIS does not count the cell
+  itself by default): identical in 99.2 % of cells (TauDEM), 98.8 %
+  (WhiteboxTools), 98.2 % (SAGA, after dividing its m² by 100), 79.7 %
+  (`r.watershed`, a least-cost A* router). Probable cause of the remaining
+  1 %: different tie-breaking between equally steep neighbours. TauDEM
+  leaves the grid edge as nodata.
+* Accumulation is written as Float32 by every tool; above 2^24 cells
+  (reachable on the 20K grid) values stop being exact integers.
+
+## Files
+
+* `run_perf.py`: the harness (resumable; appends to `results/perf.csv`).
+* `check_outputs.py`: cross-tool agreement of the kept 1K outputs.
+
+## Results
+
+* `results/perf.csv`: full run, 2026-12-05 08:20 to 2026-12-06 04:17,
+  SurtGIS 1.10.4. 1306 runs ok, 1 timeout (`r.fill.dir` on 10K; it was not
+  run on 20K). Other users kept at most 0.03 cores busy; the median
+  coefficient of variation between repetitions is 1.2 %.
+* `results_fix/perf.csv`: SurtGIS slope, aspect and hillshade on 10K and
+  20K again, after the streaming-threshold fix (branch
+  `fix/streaming-memory-threshold`). Same protocol and machine.
+
+The run found that SurtGIS 1.10.4 streamed every file above 500 MB on one
+thread: on 20K it took the same time with 1 and 12 threads and lost to
+`gdaldem` in slope, aspect and hillshade. See the CHANGELOG entry of the fix.
