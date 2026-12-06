@@ -178,7 +178,13 @@ pub fn should_stream(
     if force_streaming {
         return Ok(true);
     }
-    let cells = estimate_decompressed_size(file_path)? / 8;
+    // An unreadable input (missing, not a TIFF) is not decided here: the
+    // in-memory reader reports it with its classified error and exit code
+    // (e.g. 3 for not found), which this wrapper's message would lose.
+    let Ok(bytes) = estimate_decompressed_size(file_path) else {
+        return Ok(false);
+    };
+    let cells = bytes / 8;
     let d = stream_decision(cells, max_memory_bytes, available_memory_bytes());
     if d.stream {
         let source = if max_memory_bytes.is_some() {
