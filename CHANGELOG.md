@@ -8,6 +8,11 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+## [1.10.5] - 2026-12-06
+
+Terrain commands on large DEMs use the in-memory path whenever the RAM
+allows it, and streaming uses every thread.
+
 ### Fixed
 
 - Terrain commands streamed every file larger than 500 MB, whatever the
