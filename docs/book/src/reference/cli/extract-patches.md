@@ -24,11 +24,11 @@ Options:
       --polygons <POLYGONS>
           Vector file with POLYGONS for grid-sampling. Mutually exclusive with --points
       --streaming
-          Force streaming mode for large rasters (auto-detected if >500MB)
+          Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
       --label-col <LABEL_COL>
           Property name on the vector feature that carries the label
       --max-memory <MAX_MEMORY>
-          Maximum memory to use (e.g., 4G, 1024MB, 500MiB). If raster would exceed this when decompressed, force streaming
+          Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>
           Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --size <SIZE>

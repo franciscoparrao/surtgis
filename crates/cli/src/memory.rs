@@ -68,13 +68,108 @@ pub fn estimate_decompressed_size(path: &Path) -> Result<u64> {
     Ok(total_pixels * bytes_per_pixel)
 }
 
-/// Decide whether to use streaming based on file size and memory limit.
-/// Returns true if:
-/// - force_streaming is true, OR
-/// - file size > 500MB, OR
-/// - estimated decompressed size > max_memory_bytes
+/// Working memory of the in-memory path of a focal-window terrain command,
+/// in bytes per cell: the Float64 input and output rasters (8 + 8) plus the
+/// Float32 conversion on write and allocator slack. Measured 22.5 B/cell
+/// for `terrain slope` on a 10,000 x 10,000 DEM (2.25 GB peak RSS).
+pub const IN_MEMORY_BYTES_PER_CELL: u64 = 24;
+
+/// Share of the available memory the in-memory path may plan to use when
+/// no `--max-memory` is given; the rest is headroom for the OS, the page
+/// cache and other processes.
+pub const AVAILABLE_FRACTION: f64 = 0.7;
+
+/// Budget used when the available memory cannot be read (non-Linux hosts):
+/// small enough for an 8 GB laptop.
+pub const FALLBACK_BUDGET_BYTES: u64 = 4_000_000_000;
+
+/// Memory this process may still use, in bytes, or `None` when it cannot be
+/// read.
 ///
-/// Prints an informative message when auto-switching to streaming.
+/// On Linux it is the smaller of `MemAvailable` (`/proc/meminfo`) and the
+/// room left under the process's cgroup v2 limit (`memory.max` minus
+/// `memory.current`). The cgroup term matters under systemd-run, Docker or
+/// Slurm, where the limit is far below the host's free RAM and exceeding it
+/// gets the process killed.
+pub fn available_memory_bytes() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let host = meminfo.lines().find_map(|l| {
+            let kb = l.strip_prefix("MemAvailable:")?.trim().strip_suffix("kB")?;
+            kb.trim().parse::<u64>().ok().map(|k| k * 1024)
+        })?;
+        Some(match cgroup_room_bytes() {
+            Some(room) => host.min(room),
+            None => host,
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// Room left under this process's cgroup v2 memory limit, if it has one.
+#[cfg(target_os = "linux")]
+fn cgroup_room_bytes() -> Option<u64> {
+    let cg = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    // cgroup v2: a single line "0::/path".
+    let rel = cg.lines().find_map(|l| l.strip_prefix("0::"))?.trim();
+    let dir = Path::new("/sys/fs/cgroup").join(rel.trim_start_matches('/'));
+    let max = std::fs::read_to_string(dir.join("memory.max")).ok()?;
+    let max: u64 = max.trim().parse().ok()?; // "max" (no limit) fails to parse
+    let current: u64 = std::fs::read_to_string(dir.join("memory.current"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(max.saturating_sub(current))
+}
+
+/// Outcome of [`stream_decision`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamDecision {
+    /// Use the bounded-memory streaming path.
+    pub stream: bool,
+    /// Estimated working memory of the in-memory path, in bytes.
+    pub needed: u64,
+    /// Memory budget it was compared against, in bytes.
+    pub budget: u64,
+}
+
+/// Pure decision rule behind [`should_stream`].
+///
+/// Streams only when the in-memory path would need more than the budget:
+/// `--max-memory` when given, otherwise [`AVAILABLE_FRACTION`] of the
+/// available memory, otherwise [`FALLBACK_BUDGET_BYTES`].
+pub fn stream_decision(
+    cells: u64,
+    max_memory_bytes: Option<u64>,
+    available_bytes: Option<u64>,
+) -> StreamDecision {
+    let needed = cells.saturating_mul(IN_MEMORY_BYTES_PER_CELL);
+    let budget = match (max_memory_bytes, available_bytes) {
+        (Some(limit), _) => limit,
+        (None, Some(avail)) => (avail as f64 * AVAILABLE_FRACTION) as u64,
+        (None, None) => FALLBACK_BUDGET_BYTES,
+    };
+    StreamDecision {
+        stream: needed > budget,
+        needed,
+        budget,
+    }
+}
+
+/// Decide whether a focal-window terrain command uses the streaming path.
+///
+/// `--streaming` forces it. Otherwise the in-memory path is used whenever
+/// its estimated working memory fits the budget (see [`stream_decision`]),
+/// because it is the faster path. Until v1.10.4 any file larger than 500 MB
+/// was streamed regardless of the RAM available, and `--max-memory` could
+/// not raise that limit.
+///
+/// Prints a note when it switches to streaming on its own.
 pub fn should_stream(
     file_path: &Path,
     max_memory_bytes: Option<u64>,
@@ -83,36 +178,23 @@ pub fn should_stream(
     if force_streaming {
         return Ok(true);
     }
-
-    // Check file size (500MB threshold)
-    if let Ok(metadata) = std::fs::metadata(file_path) {
-        if metadata.len() > 500_000_000 {
-            let size_mb = metadata.len() / 1_000_000;
-            eprintln!(
-                "Note: file is {}MB (>500MB), switching to streaming mode automatically. \
-                 Use --streaming to skip this check.",
-                size_mb
-            );
-            return Ok(true);
-        }
+    let cells = estimate_decompressed_size(file_path)? / 8;
+    let d = stream_decision(cells, max_memory_bytes, available_memory_bytes());
+    if d.stream {
+        let source = if max_memory_bytes.is_some() {
+            "the --max-memory limit"
+        } else {
+            "the memory budget (70% of the available RAM)"
+        };
+        eprintln!(
+            "Note: the in-memory path needs ~{} MB, more than {} ({} MB); \
+             switching to streaming mode.",
+            d.needed / 1_000_000,
+            source,
+            d.budget / 1_000_000
+        );
     }
-
-    // Check estimated decompressed size against memory limit
-    if let Some(limit) = max_memory_bytes {
-        let est_size = estimate_decompressed_size(file_path)?;
-        if est_size > limit {
-            let est_mb = est_size / 1_000_000;
-            let limit_mb = limit / 1_000_000;
-            eprintln!(
-                "Note: estimated raster size (~{}MB) exceeds --max-memory limit ({}MB), \
-                 switching to streaming mode automatically.",
-                est_mb, limit_mb
-            );
-            return Ok(true);
-        }
-    }
-
-    Ok(false)
+    Ok(d.stream)
 }
 
 #[cfg(test)]
@@ -170,5 +252,52 @@ mod tests {
         assert!(parse_memory_size("MB").is_err());
         assert!(parse_memory_size("-100MB").is_err());
         assert!(parse_memory_size("100XB").is_err());
+    }
+
+    const GB: u64 = 1_000_000_000;
+
+    #[test]
+    fn large_file_stays_in_memory_when_ram_allows() {
+        // 20,000 x 20,000 = 1.6 GB Float32 file, ~9.6 GB working set: the
+        // pre-1.10.5 rule streamed it (file > 500 MB) even with 22 GB free.
+        let d = stream_decision(400_000_000, None, Some(22 * GB));
+        assert!(!d.stream, "{d:?}");
+        assert_eq!(d.needed, 9_600_000_000);
+    }
+
+    #[test]
+    fn streams_when_available_ram_is_short() {
+        let d = stream_decision(400_000_000, None, Some(8 * GB));
+        assert!(d.stream, "{d:?}");
+        assert_eq!(d.budget, 5_600_000_000);
+    }
+
+    #[test]
+    fn max_memory_overrides_available_ram_both_ways() {
+        // Raising: 16 GB allows the 9.6 GB working set even on a small host.
+        assert!(!stream_decision(400_000_000, Some(16 * GB), Some(4 * GB)).stream);
+        // Lowering: 2 GB forces streaming even on a large host.
+        assert!(stream_decision(400_000_000, Some(2 * GB), Some(64 * GB)).stream);
+    }
+
+    #[test]
+    fn unknown_available_ram_uses_fallback_budget() {
+        // 10,000 x 10,000: 2.4 GB fits the 4 GB fallback; 20K does not.
+        assert!(!stream_decision(100_000_000, None, None).stream);
+        assert!(stream_decision(400_000_000, None, None).stream);
+    }
+
+    #[test]
+    fn huge_cell_counts_do_not_overflow() {
+        let d = stream_decision(u64::MAX, None, Some(64 * GB));
+        assert!(d.stream);
+        assert_eq!(d.needed, u64::MAX);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn available_memory_is_readable_on_linux() {
+        let avail = available_memory_bytes().expect("MemAvailable must be readable");
+        assert!(avail > 0);
     }
 }
