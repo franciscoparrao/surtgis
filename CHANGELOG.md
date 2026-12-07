@@ -8,6 +8,11 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+## [1.10.6] - 2026-12-07
+
+MFD flow accumulation uses the slope-power weights it documented, and
+matches WhiteboxTools on the analytical cases of Prescott et al. (2025).
+
 ### Fixed
 
 - `hydrology flow-accumulation-mfd` (and the Python, WASM and pipeline
