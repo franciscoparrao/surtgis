@@ -19,7 +19,7 @@ Commands:
   breach                  Breach depressions (carve channels through barriers)
   flow-direction-dinf     D-infinity flow direction (Tarboton 1997, continuous angles)
   flow-accumulation-dinf  D-infinity flow accumulation from a D-inf angle raster
-  flow-accumulation-mfd   Multiple Flow Direction accumulation (Quinn et al. 1991)
+  flow-accumulation-mfd   Multiple Flow Direction accumulation (slope-power weights, Freeman 1991)
   twi                     Topographic Wetness Index (from DEM, full pipeline)
   hand                    Height Above Nearest Drainage (from DEM, full pipeline)
   stream-network          Stream network extraction
@@ -324,7 +324,7 @@ Options:
 ## `hydrology flow-accumulation-mfd` {#flow-accumulation-mfd}
 
 ```text
-Multiple Flow Direction accumulation (Quinn et al. 1991)
+Multiple Flow Direction accumulation (slope-power weights, Freeman 1991)
 
 Usage: surtgis hydrology flow-accumulation-mfd [OPTIONS] <INPUT> <OUTPUT>
 

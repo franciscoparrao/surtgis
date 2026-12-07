@@ -8,6 +8,23 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Fixed
+
+- `hydrology flow-accumulation-mfd` (and the Python, WASM and pipeline
+  callers of `flow_accumulation_mfd`) weighted each downslope neighbour by
+  `(tan β · L)^p`, with the contour lengths of Quinn et al. (1991)
+  (L = 0.5 cardinal, 0.354 diagonal), while its documentation gave
+  `tan β^p`. The contour term pushed flow towards cardinal neighbours. The
+  weights are now `tan β^p` (Freeman 1991; Holmgren 1994), as in
+  WhiteboxTools `FD8FlowAccumulation` and SAGA's MFD. **MFD accumulation
+  values change.** On the analytical cases of Prescott et al. (2025,
+  Earth Surf. Dynam. 13, 239-256), the mean absolute error of the
+  specific contributing area drops from 0.85 to 0.33 m²/m (outward cone),
+  3.40 to 2.25 (inward cone) and 7.76 to 6.94 (plane), equal to
+  WhiteboxTools 2.4.0 on all three and to SAGA 9.14.3 on the cones
+  (`benchmarks/bench26/accuracy_prescott.py`). The adaptive MFD
+  (`flow_direction_mfd_adaptive`) is unchanged.
+
 ## [1.10.5] - 2026-12-06
 
 Terrain commands on large DEMs use the in-memory path whenever the RAM
