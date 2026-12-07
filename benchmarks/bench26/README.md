@@ -119,3 +119,39 @@ Interior cells (2-cell border dropped).
 The run found that SurtGIS 1.10.4 streamed every file above 500 MB on one
 thread: on 20K it took the same time with 1 and 12 threads and lost to
 `gdaldem` in slope, aspect and hillshade. See the CHANGELOG entry of the fix.
+
+## Accuracy: analytical cases of Prescott et al. (2025)
+
+`accuracy_prescott.py` scores D8, D-infinity and MFD (p = 1.1) of SurtGIS,
+TauDEM, WhiteboxTools, SAGA and GRASS on the outward cone, inward cone and
+30° plane of Prescott, Pelletier, Chataut & Ananthanarayan (2025, Earth
+Surf. Dynam. 13, 239-256, doi:10.5194/esurf-13-239-2025). The protocol
+(101 x 101 grid, 1 m cells, analytical `a`, evaluated cells, mean absolute
+error and mean bias) is taken from the authors' evaluation codes in
+Zenodo 10.5281/zenodo.10947079 (`MFDandDInfevaluationcodes/*.c`, read line
+by line). Run on the node with `--prescott-dir` pointing at that archive.
+
+Two anchors check the harness: the authors' own TauDEM 5.3.7 D-infinity
+outputs scored by this code give the same numbers as SurtGIS and
+WhiteboxTools D-infinity (plane MAE 7.507, bias -7.497), and a Python port
+of the authors' MFD gives exactly the WhiteboxTools FD8 and SAGA MFD values
+on the outward cone (MAE 0.325, bias +0.250).
+
+The plane reference of `MFDplane.c` walks upstream at 26.6° instead of the
+30° flow line and stops at the last whole step inside the grid; the plane
+is reported against that reference and against an exact one.
+
+Findings:
+
+* SurtGIS MFD weighted neighbours by `(tan β · L)^p` (Quinn 1991 contour
+  lengths) while documenting `tan β^p`: outward-cone MAE 0.85 against 0.33
+  for WhiteboxTools, SAGA and the authors' MFD. Fixed on branch
+  `fix/mfd-freeman-weights`; SurtGIS MFD now equals WhiteboxTools on all
+  three cases (`results_acc/accuracy_v1.10.5.csv` before,
+  `accuracy_after_mfd_fix.csv` after).
+* D8 and D-infinity of SurtGIS equal WhiteboxTools on all three cases.
+* SurtGIS `flow-accumulation-dinf` and `flow-accumulation-mfd` leave the
+  own cell out (apex = 0); the harness adds 1 to every such output.
+* TauDEM leaves cells next to the grid edge or to nodata without a value,
+  so it is scored on fewer cells. `r.watershed` routes the inward cone's
+  central sink out of the map (A* search), so GRASS is not comparable there.

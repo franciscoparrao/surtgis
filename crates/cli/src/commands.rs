@@ -1446,7 +1446,7 @@ pub enum HydrologyCommands {
         input: PathBuf,
         output: PathBuf,
     },
-    /// Multiple Flow Direction accumulation (Quinn et al. 1991)
+    /// Multiple Flow Direction accumulation (slope-power weights, Freeman 1991)
     FlowAccumulationMfd {
         input: PathBuf,
         output: PathBuf,
