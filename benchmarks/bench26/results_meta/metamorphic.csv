@@ -1,0 +1,79 @@
+dem,algo,relation,tolerance,cells,violations,nan_mismatch,max_abs_diff
+fbm,slope,shift,1e-8 deg,88804,0,0,0.0
+fbm,aspect,shift,1e-7 deg,88804,0,0,0.0
+fbm,slope,scale,rel 1e-9 on tan,88804,0,0,2.4868995751603507e-14
+fbm,aspect,scale,1e-7 deg,88804,0,0,5.684341886080802e-14
+fbm,slope,rot90,1e-9 deg,88804,0,0,0.0
+fbm,aspect,rot90,1e-7 deg,88804,0,0,1.1368683772161603e-13
+fbm,hillshade,rot90,"1e-6, azimuth 225",88804,0,0,0.0
+fbm,slope,rot180,1e-9 deg,88804,0,0,0.0
+fbm,aspect,rot180,1e-7 deg,88804,0,0,1.1368683772161603e-13
+fbm,hillshade,rot180,"1e-6, azimuth 135",88804,0,0,0.0
+fbm,slope,rot270,1e-9 deg,88804,0,0,0.0
+fbm,aspect,rot270,1e-7 deg,88804,0,0,1.1368683772161603e-13
+fbm,hillshade,rot270,"1e-6, azimuth 45",88804,0,0,0.0
+fbm,slope,fliplr,1e-9 deg,88804,0,0,0.0
+fbm,aspect,fliplr,1e-7 deg,88804,0,0,5.684341886080802e-14
+fbm,hillshade,fliplr,"1e-6, azimuth 45",88804,0,0,0.0
+fbm,slope,flipud,1e-9 deg,88804,0,0,0.0
+fbm,aspect,flipud,1e-7 deg,88804,0,0,1.1368683772161603e-13
+fbm,hillshade,flipud,"1e-6, azimuth 225",88804,0,0,0.0
+fbm,slope,transpose,1e-9 deg,88804,0,0,0.0
+fbm,aspect,transpose,1e-7 deg,88804,0,0,1.1368683772161603e-13
+fbm,hillshade,transpose,"1e-6, azimuth 315",88804,0,0,0.0
+fbm,fill,shift,1e-9 m,90000,0,0,0.0
+fbm,fill,monotone,rel 1e-12,90000,0,0,0.0
+fbm,fill,rot90,exact,90000,0,0,0.0
+fbm,fill,rot180,exact,90000,0,0,0.0
+fbm,fill,rot270,exact,90000,0,0,0.0
+fbm,fill,fliplr,exact,90000,0,0,0.0
+fbm,fill,flipud,exact,90000,0,0,0.0
+fbm,fill,transpose,exact,90000,0,0,0.0
+cone,d8,shift,rel 0,40401,0,0,0.0
+cone,d8,scale,rel 0,40401,0,0,0.0
+cone,d8,rot90,rel 0,40401,0,0,0.0
+cone,d8,rot180,rel 0,40401,0,0,0.0
+cone,d8,rot270,rel 0,40401,0,0,0.0
+cone,d8,fliplr,rel 0,40401,0,0,0.0
+cone,d8,flipud,rel 0,40401,0,0,0.0
+cone,d8,transpose,rel 0,40401,0,0,0.0
+cone,dinf,shift,rel 1e-09,40401,0,0,5.418598902906524e-11
+cone,dinf,scale,rel 1e-09,40401,0,0,3.637978807091713e-12
+cone,dinf,rot90,rel 1e-09,40401,0,0,1.8189894035458565e-12
+cone,dinf,rot180,rel 1e-09,40401,0,0,1.8189894035458565e-12
+cone,dinf,rot270,rel 1e-09,40401,0,0,3.637978807091713e-12
+cone,dinf,fliplr,rel 1e-09,40401,0,0,3.637978807091713e-12
+cone,dinf,flipud,rel 1e-09,40401,0,0,5.4569682106375694e-12
+cone,dinf,transpose,rel 1e-09,40401,0,0,5.4569682106375694e-12
+cone,mfd,shift,rel 1e-09,40401,0,0,4.653202267945744e-10
+cone,mfd,scale,rel 1e-09,40401,0,0,1.9838353182421997e-11
+cone,mfd,rot90,rel 1e-09,40401,0,0,1.8189894035458565e-12
+cone,mfd,rot180,rel 1e-09,40401,0,0,1.3642420526593924e-12
+cone,mfd,rot270,rel 1e-09,40401,0,0,3.637978807091713e-12
+cone,mfd,fliplr,rel 1e-09,40401,0,0,9.094947017729282e-13
+cone,mfd,flipud,rel 1e-09,40401,0,0,1.8189894035458565e-12
+cone,mfd,transpose,rel 1e-09,40401,0,0,1.8189894035458565e-12
+fbmf,d8,shift,rel 0,90000,0,0,0.0
+fbmf,d8,scale,rel 0,90000,0,0,0.0
+fbmf,d8,rot90,rel 0,90000,1287,0,2182.0
+fbmf,d8,rot180,rel 0,90000,2342,0,2182.0
+fbmf,d8,rot270,rel 0,90000,568,0,2182.0
+fbmf,d8,fliplr,rel 0,90000,539,0,366.0
+fbmf,d8,flipud,rel 0,90000,2492,0,871.0
+fbmf,d8,transpose,rel 0,90000,2468,0,2182.0
+fbmf,dinf,shift,rel 1e-09,90000,0,0,6.568825483554974e-10
+fbmf,dinf,scale,rel 1e-09,90000,0,0,6.021167564540519e-09
+fbmf,dinf,rot90,rel 1e-09,90000,629,0,364.77739011070673
+fbmf,dinf,rot180,rel 1e-09,90000,2367,0,874.9991923464602
+fbmf,dinf,rot270,rel 1e-09,90000,715,0,87.16568144281375
+fbmf,dinf,fliplr,rel 1e-09,90000,922,0,1874.338288481774
+fbmf,dinf,flipud,rel 1e-09,90000,3060,0,1874.3382884817731
+fbmf,dinf,transpose,rel 1e-09,90000,2800,0,1874.3382884817743
+fbmf,mfd,shift,rel 1e-09,90000,0,0,1.3130829756846651e-10
+fbmf,mfd,scale,rel 1e-09,90000,0,0,2.491560735506937e-09
+fbmf,mfd,rot90,rel 1e-09,90000,0,0,4.3655745685100555e-11
+fbmf,mfd,rot180,rel 1e-09,90000,0,0,3.637978807091713e-11
+fbmf,mfd,rot270,rel 1e-09,90000,0,0,2.9103830456733704e-11
+fbmf,mfd,fliplr,rel 1e-09,90000,0,0,2.9103830456733704e-11
+fbmf,mfd,flipud,rel 1e-09,90000,0,0,3.637978807091713e-11
+fbmf,mfd,transpose,rel 1e-09,90000,0,0,3.637978807091713e-12
