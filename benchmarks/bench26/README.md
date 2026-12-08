@@ -155,3 +155,32 @@ Findings:
 * TauDEM leaves cells next to the grid edge or to nodata without a value,
   so it is scored on fewer cells. `r.watershed` routes the inward cone's
   central sink out of the map (A* search), so GRASS is not comparable there.
+
+## Accuracy: metamorphic tests
+
+`metamorphic.py` transforms the input DEM in ways whose exact effect on the
+output is known and counts the cells where SurtGIS breaks the relation
+(cf. Kearney et al. 2026 on TopoToolbox): vertical shift, vertical scale,
+rotations by 90/180/270°, left-right and up-down reflection, transpose,
+and, for the flat fill, a strictly increasing transform of z. DEMs: a
+300 x 300 crop of `fbm_1000_raw.tif`, a 201 x 201 rough cone
+(z = 100 - r + 0.2 U, no pits and no D8 ties) and the fbm crop filled with
+priority-flood (eps 1e-3), which has slope ties. Float64 in and out; binary
+built from commit 1a6ff1b (code of v1.10.6). Results:
+`results_meta/metamorphic.csv`.
+
+* 66 of 78 relations hold, all to floating-point rounding (largest
+  difference 6e-9): slope, aspect and hillshade (azimuth turned with the
+  grid) under every relation; fill exactly under shift, monotone transform,
+  rotation and reflection; D8, D-infinity and MFD on the cone under every
+  relation; MFD on the filled fbm under every relation.
+* The 12 others are D8 and D-infinity on the filled fbm under rotation and
+  reflection (0.6-3.4 % of the cells differ). `tie_attribution_d8.py` and
+  `tie_attribution_dinf.py` show that every direction that changes is at a
+  cell with tied steepest slopes (D8: 116, 154 and 185 changed directions
+  under rot90, flipud and transpose, all at the 215 tied cells; D-infinity
+  under flipud: 215 changed angles, all at the 229 cells with tied facets),
+  and that on every untied cell the SurtGIS direction equals the steepest
+  descent computed independently (89,771 cells). The differences are
+  tie-breaking, which depends on the neighbour scan order, not defects;
+  MFD splits flow and has no ties.
