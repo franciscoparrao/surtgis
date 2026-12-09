@@ -184,3 +184,33 @@ built from commit 1a6ff1b (code of v1.10.6). Results:
   descent computed independently (89,771 cells). The differences are
   tie-breaking, which depends on the neighbour scan order, not defects;
   MFD splits flow and has no ties.
+
+### The same relations on the other tools (`metamorphic_tools.py`)
+
+Same DEMs and relations, on the node, GDAL 3.13.3, GRASS 8.5.0,
+WhiteboxTools 2.4.0, TauDEM 5.3.8 and SAGA 9.14.3 (default options, as in
+the speed runs). The tolerance follows each output's sample type.
+Results: `results_meta/metamorphic_tools.csv` (358 relations).
+
+* **Tie-breaking, every tool.** D8 and D-infinity on the filled fbm fail
+  the six rotations and reflections in SurtGIS, WhiteboxTools, SAGA and
+  TauDEM alike (D-infinity not offered by GDAL or GRASS).
+* **Clean otherwise:** SurtGIS, WhiteboxTools and SAGA hold every other
+  relation (slope, aspect, hillshade, fill, D8/D-infinity/MFD on the cone,
+  MFD on the filled fbm).
+* **Float32 arithmetic (checked):** gdaldem and TauDEM compute from a
+  Float32 copy of the input (rounding the input to Float32 first gives
+  identical outputs), so shifting z by 1000 m moves gdaldem slope by up to
+  0.0014° and TauDEM D-infinity accumulation by up to 1.9 cells on the
+  cone. GRASS `r.slope.aspect` writes single precision by default
+  (aspect differs by 1.5e-5° under rotation); with `precision=DCELL` the
+  rotation relation holds to 1e-13.
+* **gdaldem `-compute_edges` corners (checked):** under rot90, rot270 and
+  transpose, slope, aspect and hillshade change at exactly the four corner
+  cells (slope by 8-13°); everywhere else slope agrees to 0.0007°.
+* **GRASS, observed (cause not checked):** `r.fill.dir` is not
+  rotation-equivariant (157-977 cells, up to 50 m), consistent with it
+  leaving depressions unfilled (see the fbm_1000 agreement check);
+  `r.watershed` is not invariant to scaling z (D8: 717 cone cells; MFD:
+  every cone cell, up to 0.25), and its MFD changes under rotation of the
+  filled fbm (up to 16,052 cells).
