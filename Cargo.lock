@@ -6095,7 +6095,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "surtgis"
-version = "1.10.6"
+version = "1.10.7"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -6132,7 +6132,7 @@ dependencies = [
 
 [[package]]
 name = "surtgis-algorithms"
-version = "1.10.6"
+version = "1.10.7"
 dependencies = [
  "anyhow",
  "approx",
@@ -6155,7 +6155,7 @@ dependencies = [
 
 [[package]]
 name = "surtgis-cloud"
-version = "1.10.6"
+version = "1.10.7"
 dependencies = [
  "approx",
  "byteorder",
@@ -6188,7 +6188,7 @@ dependencies = [
 
 [[package]]
 name = "surtgis-colormap"
-version = "1.10.6"
+version = "1.10.7"
 dependencies = [
  "image",
  "num-traits",
@@ -6198,7 +6198,7 @@ dependencies = [
 
 [[package]]
 name = "surtgis-core"
-version = "1.10.6"
+version = "1.10.7"
 dependencies = [
  "anyhow",
  "approx",
@@ -6224,7 +6224,7 @@ dependencies = [
 
 [[package]]
 name = "surtgis-ecw"
-version = "1.10.6"
+version = "1.10.7"
 dependencies = [
  "approx",
  "surtgis-core",
@@ -6233,7 +6233,7 @@ dependencies = [
 
 [[package]]
 name = "surtgis-ffi"
-version = "1.10.6"
+version = "1.10.7"
 dependencies = [
  "surtgis-core",
  "surtgis-flow",
@@ -6241,7 +6241,7 @@ dependencies = [
 
 [[package]]
 name = "surtgis-flow"
-version = "1.10.6"
+version = "1.10.7"
 dependencies = [
  "approx",
  "criterion",
@@ -6252,7 +6252,7 @@ dependencies = [
 
 [[package]]
 name = "surtgis-gui"
-version = "1.10.6"
+version = "1.10.7"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -6273,7 +6273,7 @@ dependencies = [
 
 [[package]]
 name = "surtgis-parallel"
-version = "1.10.6"
+version = "1.10.7"
 dependencies = [
  "criterion",
  "crossbeam",
@@ -6285,7 +6285,7 @@ dependencies = [
 
 [[package]]
 name = "surtgis-python"
-version = "1.10.6"
+version = "1.10.7"
 dependencies = [
  "numpy",
  "pyo3",
@@ -6298,7 +6298,7 @@ dependencies = [
 
 [[package]]
 name = "surtgis-relief"
-version = "1.10.6"
+version = "1.10.7"
 dependencies = [
  "ndarray 0.16.1",
  "num-traits",
@@ -6311,7 +6311,7 @@ dependencies = [
 
 [[package]]
 name = "surtgis-relief-3d"
-version = "1.10.6"
+version = "1.10.7"
 dependencies = [
  "bytemuck",
  "console_error_panic_hook",
@@ -6332,7 +6332,7 @@ dependencies = [
 
 [[package]]
 name = "surtgis-server"
-version = "1.10.6"
+version = "1.10.7"
 dependencies = [
  "anyhow",
  "axum",
@@ -6355,7 +6355,7 @@ dependencies = [
 
 [[package]]
 name = "surtgis-wasm"
-version = "1.10.6"
+version = "1.10.7"
 dependencies = [
  "js-sys",
  "serde",

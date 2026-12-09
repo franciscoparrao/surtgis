@@ -8,6 +8,27 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+## [1.10.7] - 2026-12-09
+
+Security update of a dependency; no change in SurtGIS code.
+
+### Security
+
+- `serde_json` 1.0.157 in the lockfile (was 1.0.149):
+  [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649),
+  deserializing a `RawValue` from a map skipped JSON validation. It reached
+  `surtgis serve` through `axum`. The GitHub Release binaries and the
+  Python wheels are built from the lockfile; `cargo install surtgis`
+  without `--locked` resolves the newest compatible `serde_json` itself.
+
+### Added
+
+- `benchmarks/bench26/metamorphic.py`: metamorphic tests (vertical shift
+  and scale, rotations, reflections, transpose, monotone transform) of
+  slope, aspect, hillshade, fill, D8, D-infinity and MFD. 66 of 78
+  relations hold to rounding; the other 12 (D8 and D-infinity under
+  rotation of a filled DEM) are all at cells with tied steepest slopes.
+
 ## [1.10.6] - 2026-12-07
 
 MFD flow accumulation uses the slope-power weights it documented, and
