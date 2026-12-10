@@ -8,6 +8,25 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Fixed
+
+- The adaptive MFD (`flow_accumulation_mfd_adaptive`; Python
+  `flow_accumulation_adaptive_mfd`) did not implement MFD-md of Qin et al.
+  (2007, IJGIS 21(4), 443-458, doi:10.1080/13658810601073240), which it
+  cites. It used the exponent `8.9 × e` clamped to [0.5, 20] and the weight
+  `(tan β · L)^β`; with the contour length inside the power the cardinal
+  and diagonal terms of a planar slope become equal, so the paper's three
+  Figure 3 examples split almost uniformly (≈ 33 %) instead of 9.0/82.1 %,
+  27.8/44.5 % and 31.5/37.1 %. It now uses the paper's Eq. 4 and 5:
+  `f(e) = 8.9 × min(e, 1) + 1.1` and `tan β^f(e) × L` (L = 0.5 cardinal,
+  0.354 diagonal, outside the power), and reproduces Figure 3 within the
+  paper's 0.1 % rounding. **Adaptive MFD values change.** Defaults of
+  `AdaptiveMfdParams`: `min_exponent` 0.5 → 1.1 (now the lower bound p_l
+  added to the slope term), `max_exponent` 20 → 10. On the analytical
+  cases of Prescott et al. (2025) the mean absolute error drops from 6.90
+  to 3.64 (outward cone), 20.67 to 8.00 (inward cone) and 12.78 to 5.52
+  (plane). The documentation cited the paper as 2011.
+
 ## [1.10.7] - 2026-12-09
 
 Security update of a dependency; no change in SurtGIS code.

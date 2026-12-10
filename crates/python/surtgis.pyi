@@ -266,7 +266,7 @@ def fill_depressions(dem: npt.NDArray[np.float64], cell_size: float = 1.0) -> np
     ...
 
 def flow_accumulation_adaptive_mfd(dem: npt.NDArray[np.float64], cell_size: float = 1.0, convergence: float = 8.9) -> npt.NDArray[np.float64]:
-    """Adaptive MFD flow accumulation (Qin 2011).
+    """Adaptive MFD flow accumulation (MFD-md, Qin et al. 2007). `convergence` is the slope of the exponent f(e) = 1.1 + convergence × e, capped at 10.
     """
     ...
 

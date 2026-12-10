@@ -1,15 +1,33 @@
-//! Adaptive MFD (Qin et al. 2011)
+//! MFD based on the maximum downslope gradient (MFD-md, Qin et al. 2007)
 //!
-//! Instead of using a fixed flow dispersion exponent, adapts β to local
-//! terrain using maximum downslope gradient. This produces lower TWI errors
-//! at 1–30m resolution compared to standard MFD.
+//! Instead of a fixed flow-partition exponent, the exponent adapts to the
+//! local terrain through the maximum downslope gradient `e` (the tangent of
+//! the steepest downslope angle):
 //!
-//! β = max_downslope_gradient × scale_factor
+//! ```text
+//! f(e) = 8.9 × min(e, 1) + 1.1                          (Qin et al. 2007, Eq. 4)
+//! d_i  = tan(β_i)^f(e) × L_i / Σ_j tan(β_j)^f(e) × L_j  (Eq. 5)
+//! ```
+//!
+//! with `L_i` the effective contour length of Quinn et al. (1991): 0.5 for
+//! cardinal and 0.354 for diagonal neighbours, outside the power. Flat
+//! terrain (e → 0) uses p = 1.1 and disperses flow; terrain at 45° or
+//! steeper uses p = 10 and approaches a single flow direction.
+//!
+//! Until v1.10.7 the exponent was `8.9 × e` clamped to [0.5, 20] and the
+//! weight `(tan β_i × L_i)^β`. With the contour length inside the power the
+//! cardinal and diagonal terms of a planar slope become equal, so the three
+//! 3 × 3 examples of the paper's Figure 3 split almost uniformly (≈ 33 %)
+//! instead of 9.0/82.1 %, 27.8/44.5 % and 31.5/37.1 %, which this
+//! implementation now reproduces (see the tests). The documentation also
+//! cited the paper as 2011.
 //!
 //! Reference:
-//! Qin, C.-Z. et al. (2011). An adaptive approach to selecting a flow-partition
-//! exponent for a multiple-flow-direction algorithm. *International Journal of
+//! Qin, C., Zhu, A.-X., Pei, T., Li, B., Zhou, C., Yang, L. (2007). An
+//! adaptive approach to selecting a flow-partition exponent for a
+//! multiple-flow-direction algorithm. *International Journal of
 //! Geographical Information Science*, 21(4), 443–458.
+//! doi:10.1080/13658810601073240
 
 use ndarray::Array2;
 use surtgis_core::Result;
@@ -17,17 +35,27 @@ use surtgis_core::raster::Raster;
 
 use super::d8::{D8_DISTANCE as D8_DIST, D8_OFFSETS};
 
+/// Effective contour length L_i (Quinn et al. 1991), as used in Qin et al.
+/// (2007) Eq. 1 and 5: 0.5 cardinal, 0.354 diagonal (in cell sizes).
 const CONTOUR_FRACTION: [f64; 8] = [0.5, 0.354, 0.5, 0.354, 0.5, 0.354, 0.5, 0.354];
 
-/// Parameters for Adaptive MFD
+/// Parameters for MFD-md (Qin et al. 2007).
+///
+/// The exponent is `f(e) = min(min_exponent + scale_factor × e,
+/// max_exponent)`, the linear form of the paper's Eq. 3 with e_min = 0:
+/// `scale_factor = (p_u - p_l) / e_max`. The defaults (1.1, 8.9, 10) give
+/// Eq. 4, `8.9 × min(e, 1) + 1.1`.
 #[derive(Debug, Clone)]
 pub struct AdaptiveMfdParams {
-    /// Scale factor for adaptive exponent: β = max_slope × scale_factor.
-    /// Default: 8.9 (Qin 2011 recommended value for 10–30m DEMs)
+    /// Slope of f(e) in e (tangent of the maximum downslope angle).
+    /// Default: 8.9 = (10 - 1.1) / 1.
     pub scale_factor: f64,
-    /// Minimum exponent (prevents β < min in flat areas). Default: 0.5
+    /// Lower bound p_l of the exponent, used on flat terrain (e = 0).
+    /// Default: 1.1 (Freeman 1991). Until v1.10.7 this was a floor of 0.5
+    /// without being added to the slope term.
     pub min_exponent: f64,
-    /// Maximum exponent (caps β in very steep terrain). Default: 20.0
+    /// Upper bound p_u of the exponent. Default: 10 (Holmgren 1994;
+    /// Quinn et al. 1995). Until v1.10.7: 20.
     pub max_exponent: f64,
 }
 
@@ -35,17 +63,19 @@ impl Default for AdaptiveMfdParams {
     fn default() -> Self {
         Self {
             scale_factor: 8.9,
-            min_exponent: 0.5,
-            max_exponent: 20.0,
+            min_exponent: 1.1,
+            max_exponent: 10.0,
         }
     }
 }
 
-/// Compute flow accumulation using adaptive MFD (Qin 2011).
+/// Compute flow accumulation with MFD-md (Qin et al. 2007).
 ///
-/// The exponent β adapts to local terrain: β = max_downslope_gradient × scale_factor.
-/// In flat terrain, β is small → flow disperses widely.
-/// In steep terrain, β is large → flow concentrates (approaches D8).
+/// The exponent adapts to the local maximum downslope gradient e:
+/// `f(e) = min(min_exponent + scale_factor × e, max_exponent)`, and each
+/// downslope neighbour gets `tan(β_i)^f(e) × L_i` of the flow (normalised).
+/// In flat terrain f(e) is small → flow disperses widely.
+/// In steep terrain f(e) is large → flow concentrates (approaches D8).
 ///
 /// # Arguments
 /// * `dem` — Input DEM (should be hydrologically conditioned)
@@ -120,10 +150,8 @@ pub fn flow_accumulation_mfd_adaptive(
             }
         }
 
-        // Adaptive exponent: β = max_slope × scale_factor, clamped
-        let beta = (max_slope * params.scale_factor)
-            .max(params.min_exponent)
-            .min(params.max_exponent);
+        // Adaptive exponent f(e) (Qin et al. 2007, Eq. 3/4)
+        let beta = (params.min_exponent + params.scale_factor * max_slope).min(params.max_exponent);
 
         // Compute weighted flow fractions
         let mut weights = [0.0_f64; 8];
@@ -133,8 +161,8 @@ pub fn flow_accumulation_mfd_adaptive(
             if slopes_raw[idx] <= 0.0 {
                 continue;
             }
-            let contour = CONTOUR_FRACTION[idx] * cell_size;
-            let w = (slopes_raw[idx] * contour).powf(beta);
+            // tan(β_i)^f(e) × L_i (Qin et al. 2007, Eq. 5): L outside the power
+            let w = slopes_raw[idx].powf(beta) * CONTOUR_FRACTION[idx];
             weights[idx] = w;
             sum_weighted += w;
         }
@@ -304,5 +332,68 @@ mod tests {
             }
         }
         assert!(diffs > 0, "Adaptive should differ from fixed at some cells");
+    }
+
+    /// The three 3 x 3 examples of Qin et al. (2007), Figure 3 (1 m cells):
+    /// the centre sends 9.0 / 82.1 %, 27.8 / 44.5 % and 31.5 / 37.1 % of its
+    /// flow to its east and south-east neighbours. Cells that are not the
+    /// centre or one of its three receivers are nodata, so the east cell's
+    /// accumulation is exactly the centre's share. The paper prints one
+    /// decimal, hence the 0.1-point tolerance. The pre-1.10.8 formula gave
+    /// about 33 % in all three.
+    #[test]
+    fn test_mfd_md_reproduces_qin_2007_figure_3() {
+        let cases: [([[f64; 3]; 3], f64); 3] = [
+            (
+                [
+                    [101.0, 101.0, 100.0],
+                    [101.0, 100.0, 99.5],
+                    [100.0, 99.5, 99.0],
+                ],
+                9.0,
+            ),
+            (
+                [
+                    [100.1, 100.1, 100.0],
+                    [100.1, 100.0, 99.9],
+                    [100.0, 99.9, 99.8],
+                ],
+                27.8,
+            ),
+            (
+                [
+                    [100.06, 100.03, 100.0],
+                    [100.03, 100.0, 99.97],
+                    [100.0, 99.97, 99.94],
+                ],
+                31.5,
+            ),
+        ];
+        let nd = -9999.0;
+        for (z, east_pct) in cases {
+            let mut dem = Raster::new(3, 3);
+            dem.set_transform(GeoTransform::new(0.0, 3.0, 1.0, -1.0));
+            dem.set_nodata(Some(nd));
+            for (r, row) in z.iter().enumerate() {
+                for (c, &v) in row.iter().enumerate() {
+                    let keep = (r, c) == (1, 1)
+                        || (r, c) == (1, 2)
+                        || (r, c) == (2, 1)
+                        || (r, c) == (2, 2);
+                    dem.set(r, c, if keep { v } else { nd }).unwrap();
+                }
+            }
+            let acc = flow_accumulation_mfd_adaptive(&dem, AdaptiveMfdParams::default()).unwrap();
+            let east = acc.get(1, 2).unwrap() * 100.0;
+            let south = acc.get(2, 1).unwrap() * 100.0;
+            assert!(
+                (east - east_pct).abs() <= 0.1,
+                "east {east:.3} % vs paper {east_pct} %"
+            );
+            assert!(
+                (south - east_pct).abs() <= 0.1,
+                "south {south:.3} % vs paper {east_pct} %"
+            );
+        }
     }
 }
