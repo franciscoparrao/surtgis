@@ -8,6 +8,11 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+## [1.10.8] - 2026-12-10
+
+The adaptive MFD implements MFD-md of Qin et al. (2007) and reproduces the
+paper's Figure 3.
+
 ### Fixed
 
 - The adaptive MFD (`flow_accumulation_mfd_adaptive`; Python
