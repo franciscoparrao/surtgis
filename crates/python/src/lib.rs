@@ -1924,7 +1924,7 @@ fn flow_accumulation_tfga_compute<'py>(
     Ok(raster_to_numpy(py, result))
 }
 
-/// Adaptive MFD flow accumulation (Qin 2011).
+/// Adaptive MFD flow accumulation (MFD-md, Qin et al. 2007). `convergence` is the slope of the exponent f(e) = 1.1 + convergence × e, capped at 10.
 #[pyfunction]
 #[pyo3(signature = (dem, cell_size=1.0, convergence=8.9))]
 fn flow_accumulation_adaptive_mfd<'py>(
