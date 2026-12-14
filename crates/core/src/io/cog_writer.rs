@@ -418,59 +418,6 @@ pub(crate) fn deflate_compress_bytes(data: &[u8]) -> Result<Vec<u8>> {
         .map_err(|e| Error::Other(format!("DEFLATE compression failed: {}", e)))
 }
 
-/// GeoKeyDirectoryTag (34735) payload for a raster's CRS. Reimplemented
-/// from `native.rs::geokeys_for_crs` (private there) — same payload
-/// shape, so the same CRSs (EPSG-code only) round-trip the same way.
-fn geokeys_for_crs(crs: Option<&crate::crs::CRS>) -> Vec<u16> {
-    if let Some(crs) = crs {
-        if let Some(epsg) = crs.epsg() {
-            if epsg == 4326 {
-                vec![
-                    1,
-                    1,
-                    0,
-                    3, // Version 1.1.0, 3 keys
-                    1024,
-                    0,
-                    1,
-                    2, // GTModelTypeGeoKey = ModelTypeGeographic
-                    1025,
-                    0,
-                    1,
-                    1, // GTRasterTypeGeoKey = RasterPixelIsArea
-                    2048,
-                    0,
-                    1,
-                    epsg as u16, // GeographicTypeGeoKey
-                ]
-            } else {
-                vec![
-                    1,
-                    1,
-                    0,
-                    3, // Version 1.1.0, 3 keys
-                    1024,
-                    0,
-                    1,
-                    1, // GTModelTypeGeoKey = ModelTypeProjected
-                    1025,
-                    0,
-                    1,
-                    1, // GTRasterTypeGeoKey = RasterPixelIsArea
-                    3072,
-                    0,
-                    1,
-                    epsg as u16, // ProjectedCSTypeGeoKey
-                ]
-            }
-        } else {
-            vec![1, 1, 0, 2, 1024, 0, 1, 1, 1025, 0, 1, 1]
-        }
-    } else {
-        vec![1, 1, 0, 2, 1024, 0, 1, 1, 1025, 0, 1, 1]
-    }
-}
-
 /// Write one pyramid level as one IFD, chained into `encoder`'s ongoing
 /// IFD sequence (`encoder.image_directory()` handles the chaining — see
 /// module docs). `is_main` is `true` only for `levels[0]` (the
@@ -590,9 +537,13 @@ where
         let tiepoint = vec![0.0, 0.0, 0.0, gt.origin_x, gt.origin_y, 0.0];
         dir.write_tag(Tag::ModelTiepointTag, tiepoint.as_slice())
             .map_err(|e| Error::Other(format!("Cannot write tiepoint tag: {}", e)))?;
-        let geokeys = geokeys_for_crs(raster.crs());
+        let (geokeys, geodoubles) = crate::crs::geokeys::geokeys_for_crs(raster.crs());
         dir.write_tag(Tag::GeoKeyDirectoryTag, geokeys.as_slice())
             .map_err(|e| Error::Other(format!("Cannot write geokey tag: {}", e)))?;
+        if !geodoubles.is_empty() {
+            dir.write_tag(Tag::GeoDoubleParamsTag, geodoubles.as_slice())
+                .map_err(|e| Error::Other(format!("Cannot write geodouble tag: {}", e)))?;
+        }
         if let Some(nd) = raster.nodata()
             && let Some(nd_f64) = nd.to_f64()
         {

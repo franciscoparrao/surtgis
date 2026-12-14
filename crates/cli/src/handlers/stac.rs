@@ -673,23 +673,24 @@ pub fn handle(action: StacCommands, compress: bool) -> Result<()> {
                     let mut reader = CogReaderBlocking::open(&href, opts)
                         .context("Failed to open remote COG")?;
 
-                    let read_bb = {
-                        use surtgis_cloud::reproject;
-                        let epsg = item
-                            .epsg()
-                            .or_else(|| reader.metadata().crs.as_ref().and_then(|c| c.epsg()));
-                        if let Some(epsg) = epsg {
-                            if !reproject::is_wgs84(epsg) {
-                                let reprojected = reproject::reproject_bbox_to_cog(&bb, epsg);
-                                println!("Reprojected bbox to EPSG:{}", epsg);
-                                reprojected
-                            } else {
-                                bb
+                    // Bbox in the COG's CRS: EPSG (item or GeoKeys) or a
+                    // user-defined sinusoidal one (MODIS).
+                    let read_bb = surtgis_cloud::reproject::bbox_in_cog_crs(
+                        &bb,
+                        item.epsg(),
+                        reader.metadata().crs.as_ref(),
+                    );
+                    let corners = |b: &BBox| (b.min_x, b.min_y, b.max_x, b.max_y);
+                    if corners(&read_bb) != corners(&bb) {
+                        match item.epsg() {
+                            Some(e) => println!("Reprojected bbox to EPSG:{e}"),
+                            None => {
+                                if let Some(crs) = reader.metadata().crs.as_ref() {
+                                    println!("Reprojected bbox to {crs}");
+                                }
                             }
-                        } else {
-                            bb
                         }
-                    };
+                    }
 
                     // `stac fetch` has no separate output-grid resolution (it
                     // just reads the COG at its own native resolution), so
@@ -817,22 +818,14 @@ pub fn handle(action: StacCommands, compress: bool) -> Result<()> {
                     let opts = CogReaderOptions::default();
                     let mut reader = CogReaderBlocking::open(&href, opts)?;
 
-                    // Auto-reproject bbox if COG is in a projected CRS
-                    let read_bb = {
-                        use surtgis_cloud::reproject;
-                        let epsg = item
-                            .epsg()
-                            .or_else(|| reader.metadata().crs.as_ref().and_then(|c| c.epsg()));
-                        if let Some(epsg) = epsg {
-                            if !reproject::is_wgs84(epsg) {
-                                reproject::reproject_bbox_to_cog(&bb, epsg)
-                            } else {
-                                bb
-                            }
-                        } else {
-                            bb
-                        }
-                    };
+                    // Bbox in the COG's CRS: EPSG (item or GeoKeys) or a
+                    // user-defined sinusoidal one (MODIS tiles, whose
+                    // GeoKeys say 32767 and which were skipped before).
+                    let read_bb = surtgis_cloud::reproject::bbox_in_cog_crs(
+                        &bb,
+                        item.epsg(),
+                        reader.metadata().crs.as_ref(),
+                    );
 
                     // Same as `stac fetch`: `fetch-mosaic` mosaics scenes at
                     // their own native resolution (no separate output grid),
@@ -1623,18 +1616,8 @@ pub fn fetch_stac_band(
         };
 
         // Reproject bbox if needed
-        let read_bb = {
-            use surtgis_cloud::reproject;
-            if let Some(epsg) = epsg {
-                if !reproject::is_wgs84(epsg) {
-                    reproject::reproject_bbox_to_cog(&bb, epsg)
-                } else {
-                    bb
-                }
-            } else {
-                bb
-            }
-        };
+        let read_bb =
+            surtgis_cloud::reproject::bbox_in_cog_crs(&bb, epsg, reader.metadata().crs.as_ref());
 
         let data_overview = out_pixel_size.and_then(|out_px| {
             let meta = reader.metadata();

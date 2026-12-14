@@ -24,6 +24,29 @@ breaking changes only ship in a major version and are called out under a
 
 ### Fixed
 
+- `stac fetch-mosaic`, `stac fetch` and the other STAC readers can now clip
+  MODIS tiles. MODIS land products (every `modis-*` collection on Planetary
+  Computer) use the MODIS sinusoidal grid, which has no EPSG code: the
+  GeoTIFF stores it as "user-defined" (code 32767) plus projection
+  parameters. SurtGIS took 32767 for an EPSG code, could not transform the
+  WGS84 `--bbox` into it ("unsupported target CRS EPSG:32767"), and every
+  tile failed with "bbox does not intersect raster extent". The GeoTIFF
+  readers now decode the user-defined sinusoidal CRS (`+proj=sinu +lon_0=0
+  +x_0=0 +y_0=0 +R=6371007.181 +units=m +no_defs`) and the bbox is projected
+  into it. The issue's command (Chile, `modis-64A1-061`, February 2025,
+  `--bbox=-76,-56,-66,-17`) now mosaics 11 of 11 tiles into an 8,586 x 9,361
+  grid in 15 s (1.6 GB RAM); a 1 x 1 degree box in central Chile is
+  pixel-identical to GDAL's window of the same tile. The writers store the
+  sinusoidal CRS with the same GeoKeys GDAL writes, so GDAL and QGIS read the
+  output as sinusoidal (before, it carried a bare, meaningless 32767). Any
+  other user-defined CRS now reads as unknown instead of "EPSG:32767". A
+  GeoTIFF naming both a projected and a geographic EPSG code now reads as the
+  projected one.
+- GeoJSON `crs` member: a PROJ string (`"name": "+proj=sinu ..."`) is
+  accepted, so a vector in MODIS sinusoidal coordinates matches a MODIS
+  raster in `rasterize`. `"EPSG:32767"` is read as an unknown CRS, which is
+  not compared, so GeoJSON files written for the old behaviour still
+  rasterize against MODIS tiles.
 - `statistics zonal` and `statistics zonal-raster` treated the NaN cells of a
   floating-point zone raster (for example a Float32 country mask written by
   GDAL or rasterio) as a zone. `zonal` reported them as an extra entry with

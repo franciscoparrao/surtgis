@@ -19,25 +19,10 @@ use crate::tile_index::BBox;
 
 /// Resolve the effective bbox for reading a COG.
 ///
-/// Tries `proj:epsg` from the STAC item first (avoids an extra HTTP round-trip
-/// just to discover the CRS). Falls back to the COG metadata CRS.
+/// `proj:epsg` from the STAC item first (no extra round-trip), else the
+/// COG's own CRS (EPSG code or user-defined sinusoidal, e.g. MODIS).
 fn resolve_read_bbox(bbox: &BBox, item: &StacItem, reader: &CogReader) -> BBox {
-    // 1. Try proj:epsg from the STAC item properties
-    if let Some(epsg) = item.epsg()
-        && !reproject::is_wgs84(epsg)
-    {
-        return reproject::reproject_bbox_to_cog(bbox, epsg);
-    }
-
-    // 2. Fallback: CRS from COG metadata
-    if let Some(crs) = reader.metadata().crs.as_ref()
-        && let Some(epsg) = crs.epsg()
-        && !reproject::is_wgs84(epsg)
-    {
-        return reproject::reproject_bbox_to_cog(bbox, epsg);
-    }
-
-    *bbox
+    reproject::bbox_in_cog_crs(bbox, item.epsg(), reader.metadata().crs.as_ref())
 }
 
 /// Read a STAC asset as a [`Raster<T>`] via the COG reader.

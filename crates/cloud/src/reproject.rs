@@ -69,6 +69,84 @@ pub fn reproject_bbox_to_cog(bbox: &BBox, target_epsg: u32) -> BBox {
     BBox::new(min_e, min_n, max_e, max_n)
 }
 
+/// A WGS84 bbox in the CRS of a COG, ready for `CogReader::read_bbox`.
+///
+/// The STAC item's `proj:epsg` wins (it costs no request); otherwise the
+/// COG's own CRS from its GeoKeys: an EPSG code, or a user-defined
+/// sinusoidal CRS (the MODIS grid, which has no EPSG code and reads as
+/// `GeoKey 3072 = 32767`). A CRS that cannot be reprojected leaves the
+/// bbox unchanged (with a warning for a projected one), as before.
+pub fn bbox_in_cog_crs(
+    bbox: &BBox,
+    item_epsg: Option<u32>,
+    cog_crs: Option<&surtgis_core::crs::CRS>,
+) -> BBox {
+    if let Some(epsg) = item_epsg.or_else(|| cog_crs.and_then(|c| c.epsg())) {
+        return if is_wgs84(epsg) {
+            *bbox
+        } else {
+            reproject_bbox_to_cog(bbox, epsg)
+        };
+    }
+    let Some(crs) = cog_crs else {
+        return *bbox;
+    };
+    if let Some(s) = crs.sinusoidal()
+        && let Some(out) = reproject_bbox_to_sinusoidal(bbox, &s)
+    {
+        return out;
+    }
+    #[cfg(feature = "native")]
+    if !crs.is_geographic() {
+        eprintln!(
+            "warning: unsupported target CRS {}, skipping bbox reprojection",
+            crs.identifier()
+        );
+    }
+    *bbox
+}
+
+/// Envelope of a WGS84 bbox in a spherical sinusoidal projection.
+///
+/// Sinusoidal x depends on latitude (`x = R·Δλ·cos φ`), so the corners
+/// alone miss the widest point when the bbox spans the equator; the edges
+/// are densified and the equator sampled when crossed. `None` for an
+/// ellipsoidal sinusoidal (not implemented).
+pub fn reproject_bbox_to_sinusoidal(
+    bbox: &BBox,
+    s: &surtgis_core::crs::Sinusoidal,
+) -> Option<BBox> {
+    const N: usize = 32;
+    let mut lats: Vec<f64> = (0..=N)
+        .map(|i| bbox.min_y + (bbox.max_y - bbox.min_y) * i as f64 / N as f64)
+        .collect();
+    if bbox.min_y < 0.0 && bbox.max_y > 0.0 {
+        lats.push(0.0);
+    }
+    let lons: Vec<f64> = (0..=N)
+        .map(|i| bbox.min_x + (bbox.max_x - bbox.min_x) * i as f64 / N as f64)
+        .collect();
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    let mut add = |lon: f64, lat: f64| -> Option<()> {
+        let (x, y) = s.forward(lon, lat)?;
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+        Some(())
+    };
+    // x is extreme on the meridians min_x/max_x, y on the parallels.
+    for &lat in &lats {
+        add(bbox.min_x, lat)?;
+        add(bbox.max_x, lat)?;
+    }
+    for &lon in &lons {
+        add(lon, bbox.min_y)?;
+        add(lon, bbox.max_y)?;
+    }
+    Some(BBox::new(min_x, min_y, max_x, max_y))
+}
+
 /// Check if an EPSG code represents WGS84 geographic.
 pub fn is_wgs84(epsg: u32) -> bool {
     epsg == 4326
@@ -599,5 +677,38 @@ mod tests {
         assert!(result.min_y > 6_000_000.0, "northing with south offset");
         assert!(result.max_x > result.min_x);
         assert!(result.max_y > result.min_y);
+    }
+
+    #[test]
+    fn modis_sinusoidal_bbox_central_chile() {
+        // 1x1 degree box in central Chile, inside MODIS tile h12v12
+        // (x -6 671 703..-5 559 753, y -4 447 802..-3 335 852).
+        use surtgis_core::crs::{CRS, Sinusoidal};
+        let bbox = BBox::new(-71.5, -35.5, -70.5, -34.5);
+        let crs = CRS::from_proj(Sinusoidal::MODIS.to_proj_string());
+        let r = bbox_in_cog_crs(&bbox, None, Some(&crs));
+        let s = Sinusoidal::MODIS;
+        // West of the central meridian x = R·λ·cos φ is most negative at
+        // the parallel nearest the equator (-34.5) and least negative at
+        // the one farthest from it (-35.5); y is linear in latitude.
+        let (x0, _) = s.forward(-71.5, -34.5).unwrap();
+        let (x1, _) = s.forward(-70.5, -35.5).unwrap();
+        assert!((r.min_x - x0).abs() < 1e-6 && (r.max_x - x1).abs() < 1e-6);
+        assert!((r.min_y - s.forward(0.0, -35.5).unwrap().1).abs() < 1e-6);
+        assert!((r.max_y - s.forward(0.0, -34.5).unwrap().1).abs() < 1e-6);
+        assert!(r.min_x > -6_671_703.0 && r.max_x < -5_559_753.0, "{r:?}");
+        assert!(r.min_y > -4_447_802.0 && r.max_y < -3_335_852.0, "{r:?}");
+        // The STAC item's EPSG still wins over the COG CRS.
+        let utm = bbox_in_cog_crs(&bbox, Some(32719), Some(&crs));
+        assert!(utm.min_x > 100_000.0 && utm.min_y > 6_000_000.0);
+    }
+
+    #[test]
+    fn sinusoidal_bbox_spanning_equator_samples_it() {
+        use surtgis_core::crs::Sinusoidal;
+        let s = Sinusoidal::MODIS;
+        let r = reproject_bbox_to_sinusoidal(&BBox::new(10.0, -40.0, 20.0, 40.0), &s).unwrap();
+        // Widest at the equator: x = R·20° there, not at ±40° (cos 40° = 0.77).
+        assert!((r.max_x - s.forward(20.0, 0.0).unwrap().0).abs() < 1e-6);
     }
 }

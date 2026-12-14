@@ -296,29 +296,17 @@ fn read_nodata_from_decoder<R: std::io::Read + std::io::Seek>(
     s.trim().trim_end_matches('\0').parse::<f64>().ok()
 }
 
-/// Read CRS EPSG from GeoKeyDirectory tag (34735).
+/// Read the CRS from the GeoKey directory (34735) and its double
+/// parameters (34736). See [`crate::crs::geokeys::crs_from_geokeys`].
 fn read_crs_from_decoder<R: std::io::Read + std::io::Seek>(
     decoder: &mut Decoder<R>,
 ) -> Option<CRS> {
     let geokeys = decoder.get_tag_u16_vec(Tag::Unknown(34735)).ok()?;
-    // GeoKeyDirectory: [version, revision, minor, num_keys, key_id, loc, count, value, ...]
-    if geokeys.len() < 4 {
-        return None;
-    }
-    let num_keys = geokeys[3] as usize;
-    for i in 0..num_keys {
-        let base = 4 + i * 4;
-        if base + 3 >= geokeys.len() {
-            break;
-        }
-        let key_id = geokeys[base];
-        let value = geokeys[base + 3];
-        // ProjectedCSTypeGeoKey (3072) or GeographicTypeGeoKey (2048)
-        if (key_id == 3072 || key_id == 2048) && value > 0 {
-            return Some(CRS::from_epsg(value as u32));
-        }
-    }
-    None
+    let dir: Vec<u32> = geokeys.iter().map(|&k| k as u32).collect();
+    let doubles = decoder
+        .get_tag_f64_vec(Tag::Unknown(34736))
+        .unwrap_or_default();
+    crate::crs::geokeys::crs_from_geokeys(&dir, &doubles)
 }
 
 #[cfg(test)]
