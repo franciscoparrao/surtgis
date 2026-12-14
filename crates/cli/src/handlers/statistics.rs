@@ -6,7 +6,9 @@ use std::time::Instant;
 use surtgis_algorithms::statistics::{
     FocalParams, FocalStatistic, ZonalStatistic, focal_statistics, global_morans_i, local_getis_ord,
 };
-use surtgis_algorithms::statistics::{zonal_statistics_raster_with, zonal_statistics_with};
+use surtgis_algorithms::statistics::{
+    ZonalHistogram, zonal_histogram, zonal_statistics_raster_with, zonal_statistics_with,
+};
 use surtgis_core::io::read_geotiff_any;
 use surtgis_core::{Raster, RasterElement, dispatch_any};
 
@@ -137,6 +139,7 @@ pub fn handle(algorithm: StatisticsCommands, compress: bool) -> Result<()> {
             zones,
             format,
             include_zero,
+            histogram,
         } => {
             let values = read_dem(&input)?;
             let pb = spinner("Reading zones...");
@@ -144,18 +147,40 @@ pub fn handle(algorithm: StatisticsCommands, compress: bool) -> Result<()> {
             pb.finish_and_clear();
 
             let start = Instant::now();
-            let pb = spinner("Computing zonal statistics...");
             let background = if include_zero { None } else { Some(0) };
-            let results = zonal_statistics_with(&values, &zone_raster, background)
-                .context("Zonal statistics failed")?;
-            pb.finish_and_clear();
-
             let csv = match format.as_deref() {
                 Some(f) => f == "csv",
                 None => output
                     .extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("csv")),
             };
+
+            if histogram {
+                let pb = spinner("Computing zonal class histogram...");
+                let hist = zonal_histogram(&values, &zone_raster, background)
+                    .context("Zonal histogram failed")?;
+                pb.finish_and_clear();
+                let text = histogram_text(&hist, csv, &input, &zones, background)?;
+                std::fs::write(&output, &text).context("Failed to write output")?;
+                println!(
+                    "  {} zones computed, class histogram ({}{})",
+                    hist.len(),
+                    if csv { "CSV" } else { "JSON" },
+                    if include_zero {
+                        ""
+                    } else {
+                        "; zone 0 treated as background"
+                    }
+                );
+                done("Zonal Histogram", &output, start.elapsed());
+                return Ok(());
+            }
+
+            let pb = spinner("Computing zonal statistics...");
+            let results = zonal_statistics_with(&values, &zone_raster, background)
+                .context("Zonal statistics failed")?;
+            pb.finish_and_clear();
+
             let mut zone_ids: Vec<&i32> = results.keys().collect();
             zone_ids.sort();
             let text = if csv {
@@ -285,9 +310,118 @@ pub fn handle(algorithm: StatisticsCommands, compress: bool) -> Result<()> {
     Ok(())
 }
 
+/// Most distinct values `statistics zonal --histogram` accepts. A land-cover
+/// or other categorical raster has tens to a few thousand classes; far more
+/// means a continuous input, whose "histogram" would be one column per cell
+/// value.
+const MAX_HISTOGRAM_CLASSES: usize = 65_536;
+
+/// Write a class value for JSON/CSV: integral values as integers (`10`,
+/// not `10.0`), anything else with its shortest round-trip form.
+fn class_json(v: f64) -> serde_json::Value {
+    if v.fract() == 0.0 && v.abs() < 9.0e15 {
+        serde_json::json!(v as i64)
+    } else {
+        serde_json::json!(v)
+    }
+}
+
+fn class_label(v: f64) -> String {
+    class_json(v).to_string()
+}
+
+/// Render the output of `statistics zonal --histogram`.
+///
+/// JSON: `{input, zones, background_zone, mode: "histogram", zones_computed,
+/// values: [every value seen, ascending], histogram: [{zone_id, count,
+/// classes: [{value, count}]}]}`. CSV (wide): `zone_id,count,<value>...`,
+/// one row per zone, 0 where the zone has no cell of that value.
+fn histogram_text(
+    hist: &[ZonalHistogram],
+    csv: bool,
+    input: &std::path::Path,
+    zones: &std::path::Path,
+    background: Option<i32>,
+) -> Result<String> {
+    let mut all: Vec<f64> = hist
+        .iter()
+        .flat_map(|z| z.classes.iter().map(|c| c.0))
+        .collect();
+    all.sort_by(|a, b| a.total_cmp(b));
+    all.dedup_by(|a, b| a.to_bits() == b.to_bits());
+    if all.len() > MAX_HISTOGRAM_CLASSES {
+        anyhow::bail!(
+            "--histogram: the input has {} distinct values (limit {}); it looks \
+             continuous, not categorical. Reclassify it into classes first",
+            all.len(),
+            MAX_HISTOGRAM_CLASSES
+        );
+    }
+
+    if csv {
+        let mut out = String::from("zone_id,count");
+        for v in &all {
+            out.push(',');
+            out.push_str(&class_label(*v));
+        }
+        out.push('\n');
+        for z in hist {
+            out.push_str(&format!("{},{}", z.zone_id, z.count));
+            // Both lists are sorted by value: merge them.
+            let mut it = z.classes.iter().peekable();
+            for v in &all {
+                let n = match it.peek() {
+                    Some((cv, n)) if cv.to_bits() == v.to_bits() => {
+                        it.next();
+                        *n
+                    }
+                    _ => 0,
+                };
+                out.push_str(&format!(",{n}"));
+            }
+            out.push('\n');
+        }
+        return Ok(out);
+    }
+
+    let zones_json: Vec<serde_json::Value> = hist
+        .iter()
+        .map(|z| {
+            let classes: Vec<serde_json::Value> = z
+                .classes
+                .iter()
+                .map(|(v, n)| serde_json::json!({ "value": class_json(*v), "count": n }))
+                .collect();
+            serde_json::json!({
+                "zone_id": z.zone_id,
+                "count": z.count,
+                "classes": classes,
+            })
+        })
+        .collect();
+    let doc = serde_json::json!({
+        "input": input.display().to_string(),
+        "zones": zones.display().to_string(),
+        "background_zone": background,
+        "mode": "histogram",
+        "zones_computed": zones_json.len(),
+        "values": all.iter().map(|v| class_json(*v)).collect::<Vec<_>>(),
+        "histogram": zones_json,
+    });
+    Ok(serde_json::to_string_pretty(&doc).expect("serialisable") + "\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn class_values_print_as_integers_when_integral() {
+        assert_eq!(class_label(10.0), "10");
+        assert_eq!(class_label(-3.0), "-3");
+        assert_eq!(class_label(0.0), "0");
+        assert_eq!(class_label(2.5), "2.5");
+    }
 
     #[test]
     fn float_zones_nan_and_nodata_become_no_zone() {

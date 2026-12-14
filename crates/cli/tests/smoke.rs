@@ -1486,3 +1486,103 @@ fn zonal_skips_nan_zone_cells() {
         }
     }
 }
+
+/// `statistics zonal --histogram` counts the cells of each input class per
+/// zone in one run (JSON and wide CSV), skipping NaN values, NaN zones and
+/// background zone 0, and leaves the default output untouched.
+#[test]
+fn zonal_histogram_counts_classes_per_zone() {
+    let dir = tempfile::tempdir().unwrap();
+    let nan = f32::NAN;
+    #[rustfmt::skip]
+    let zones_v = vec![
+        1.0, 1.0, 2.0, 2.0,
+        1.0, nan, 2.0, 2.0,
+        0.0, 0.0, 3.0, 3.0,
+        nan, 1.0, 3.0, 3.0,
+    ];
+    #[rustfmt::skip]
+    let classes_v = vec![
+        10.0, 10.0, 20.0, 30.0,
+        20.0, 10.0, 20.0, nan,
+        10.0, 10.0, 30.0, 30.0,
+        10.0, 10.0, 30.0, 30.0,
+    ];
+    let t = GeoTransform::new(0.0, 4.0, 1.0, -1.0);
+    let classes_path = dir.path().join("lc.tif");
+    let mut classes = Raster::from_vec(classes_v, 4, 4).unwrap();
+    classes.set_transform(t);
+    surtgis_core::io::write_geotiff::<f32, _>(&classes, &classes_path, None).unwrap();
+    let zones_path = dir.path().join("zones.tif");
+    let mut zones = Raster::from_vec(zones_v, 4, 4).unwrap();
+    zones.set_transform(t);
+    surtgis_core::io::write_geotiff::<f32, _>(&zones, &zones_path, None).unwrap();
+
+    let json_path = dir.path().join("h.json");
+    surtgis_cmd()
+        .args(["statistics", "zonal", "--histogram", "--zones"])
+        .arg(&zones_path)
+        .arg(&classes_path)
+        .arg(&json_path)
+        .assert()
+        .success();
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
+    assert_eq!(doc["mode"], "histogram");
+    assert_eq!(doc["values"], serde_json::json!([10, 20, 30]));
+    assert_eq!(
+        doc["histogram"],
+        serde_json::json!([
+            {"zone_id": 1, "count": 4, "classes": [
+                {"value": 10, "count": 3}, {"value": 20, "count": 1}]},
+            {"zone_id": 2, "count": 3, "classes": [
+                {"value": 20, "count": 2}, {"value": 30, "count": 1}]},
+            {"zone_id": 3, "count": 4, "classes": [{"value": 30, "count": 4}]},
+        ])
+    );
+
+    let csv_path = dir.path().join("h.csv");
+    surtgis_cmd()
+        .args(["statistics", "zonal", "--histogram", "--zones"])
+        .arg(&zones_path)
+        .arg(&classes_path)
+        .arg(&csv_path)
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(&csv_path).unwrap(),
+        "zone_id,count,10,20,30\n1,4,3,1,0\n2,3,0,2,1\n3,4,0,0,4\n"
+    );
+
+    // --include-zero adds zone 0 (two cells of class 10).
+    let csv0 = dir.path().join("h0.csv");
+    surtgis_cmd()
+        .args([
+            "statistics",
+            "zonal",
+            "--histogram",
+            "--include-zero",
+            "--zones",
+        ])
+        .arg(&zones_path)
+        .arg(&classes_path)
+        .arg(&csv0)
+        .assert()
+        .success();
+    let text = std::fs::read_to_string(&csv0).unwrap();
+    assert_eq!(text.lines().nth(1), Some("0,2,2,0,0"), "{text}");
+
+    // Without the flag the summary output is unchanged.
+    let plain = dir.path().join("plain.json");
+    surtgis_cmd()
+        .args(["statistics", "zonal", "--zones"])
+        .arg(&zones_path)
+        .arg(&classes_path)
+        .arg(&plain)
+        .assert()
+        .success();
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&plain).unwrap()).unwrap();
+    assert!(doc.get("mode").is_none());
+    assert_eq!(doc["statistics"][0]["mean"], 12.5);
+}

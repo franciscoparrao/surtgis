@@ -255,6 +255,86 @@ pub fn zonal_statistics_with(
     Ok(results)
 }
 
+/// Class histogram of one zone: how many cells of each distinct input value
+/// fall inside the zone. Produced by [`zonal_histogram`].
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct ZonalHistogram {
+    /// Integer identifier of the zone.
+    pub zone_id: i32,
+    /// Number of valid (non-NaN) cells in the zone; the sum of the class
+    /// counts.
+    pub count: usize,
+    /// `(value, cell count)` for every distinct value present in the zone,
+    /// sorted by ascending value. Values with no cells are not listed.
+    pub classes: Vec<(f64, usize)>,
+}
+
+/// Cross-tabulate a categorical raster against zones: for each zone, count
+/// the cells of every distinct input value (a per-zone class histogram,
+/// e.g. land-cover class areas per administrative region).
+///
+/// Values are treated as category codes and grouped by exact equality
+/// (`-0.0` and `0.0` are the same class). NaN values (the in-memory form
+/// of nodata) are skipped, as are cells of zone `background` (`None` keeps
+/// every zone, including 0) and cells equal to the zone raster's nodata.
+/// The result is sorted by zone id; zones with no valid cell are absent.
+///
+/// The two rasters must have the same shape, geotransform and (when both
+/// declare one) EPSG code.
+pub fn zonal_histogram(
+    values: &Raster<f64>,
+    zones: &Raster<i32>,
+    background: Option<i32>,
+) -> Result<Vec<ZonalHistogram>> {
+    let zone_nodata = zones.nodata();
+    let (rows_v, cols_v) = values.shape();
+    let (rows_z, cols_z) = zones.shape();
+    if rows_v != rows_z || cols_v != cols_z {
+        return Err(Error::SizeMismatch {
+            er: rows_v,
+            ec: cols_v,
+            ar: rows_z,
+            ac: cols_z,
+        });
+    }
+    check_geo_alignment(values, zones)?;
+
+    // zone -> (value bits -> cell count). Keying on the bit pattern of a
+    // canonical value keeps the map exact and free of NaN ordering issues.
+    let mut tally: HashMap<i32, HashMap<u64, usize>> = HashMap::new();
+    for (&zone, &val) in zones.data().iter().zip(values.data().iter()) {
+        if Some(zone) == background || Some(zone) == zone_nodata || val.is_nan() {
+            continue;
+        }
+        let val = if val == 0.0 { 0.0 } else { val };
+        *tally
+            .entry(zone)
+            .or_default()
+            .entry(val.to_bits())
+            .or_insert(0) += 1;
+    }
+
+    let mut out: Vec<ZonalHistogram> = tally
+        .into_iter()
+        .map(|(zone_id, counts)| {
+            let mut classes: Vec<(f64, usize)> = counts
+                .into_iter()
+                .map(|(bits, n)| (f64::from_bits(bits), n))
+                .collect();
+            classes.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let count = classes.iter().map(|c| c.1).sum();
+            ZonalHistogram {
+                zone_id,
+                count,
+                classes,
+            }
+        })
+        .collect();
+    out.sort_by_key(|z| z.zone_id);
+    Ok(out)
+}
+
 /// Create a raster where each cell is replaced by the zonal statistic
 /// for its zone.
 ///
@@ -321,6 +401,89 @@ pub fn zonal_statistics_raster_with(
 mod tests {
     use super::*;
     use surtgis_core::GeoTransform;
+
+    #[test]
+    fn zonal_histogram_counts_classes_per_zone() {
+        let t = GeoTransform::new(0.0, 3.0, 1.0, -1.0);
+        let nan = f64::NAN;
+        #[rustfmt::skip]
+        let mut values = Raster::from_vec(vec![
+            10.0, 10.0, 20.0, 30.0,
+            -0.0,  0.0, nan,  20.0,
+            10.0, 20.0, 20.0, 99.0,
+        ], 3, 4).unwrap();
+        values.set_transform(t);
+        #[rustfmt::skip]
+        let mut zones = Raster::from_vec(vec![
+            1, 1, 2, 2,
+            1, 1, 2, 2,
+            0, 0, 2, -9,
+        ], 3, 4).unwrap();
+        zones.set_transform(t);
+        zones.set_nodata(Some(-9));
+
+        let h = zonal_histogram(&values, &zones, Some(0)).unwrap();
+        assert_eq!(h.len(), 2);
+        assert_eq!(h[0].zone_id, 1);
+        // -0.0 and 0.0 are one class; classes sorted by value.
+        assert_eq!(h[0].classes, vec![(0.0, 2), (10.0, 2)]);
+        assert_eq!(h[0].count, 4);
+        assert_eq!(h[1].zone_id, 2);
+        // The NaN cell and the nodata-zone cell (value 99) are skipped.
+        assert_eq!(h[1].classes, vec![(20.0, 3), (30.0, 1)]);
+        assert_eq!(h[1].count, 4);
+
+        // Without a background, zone 0 is reported too.
+        let h = zonal_histogram(&values, &zones, None).unwrap();
+        assert_eq!(h.iter().map(|z| z.zone_id).collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(h[0].classes, vec![(10.0, 1), (20.0, 1)]);
+    }
+
+    #[test]
+    fn zonal_histogram_agrees_with_reclassify_and_count() {
+        // The histogram must equal what users did before: one zonal count
+        // per class on a 0/1 reclassified raster.
+        let (rows, cols) = (7, 9);
+        let t = GeoTransform::new(0.0, rows as f64, 1.0, -1.0);
+        let mut values = Raster::new(rows, cols);
+        values.set_transform(t);
+        let mut zones: Raster<i32> = Raster::new(rows, cols);
+        zones.set_transform(t);
+        for r in 0..rows {
+            for c in 0..cols {
+                let v = ((r * 7 + c * 3) % 5) as f64 * 10.0;
+                let v = if (r + c) % 11 == 0 { f64::NAN } else { v };
+                values.set(r, c, v).unwrap();
+                zones.set(r, c, ((r + 2 * c) % 4) as i32).unwrap();
+            }
+        }
+        let h = zonal_histogram(&values, &zones, Some(0)).unwrap();
+        for class in [0.0, 10.0, 20.0, 30.0, 40.0] {
+            let mut mask = values.clone();
+            for v in mask.data_mut().iter_mut() {
+                if !v.is_nan() {
+                    *v = if *v == class { 1.0 } else { f64::NAN };
+                }
+            }
+            let per_zone = zonal_statistics_with(&mask, &zones, Some(0)).unwrap();
+            for z in &h {
+                let expected = per_zone.get(&z.zone_id).map_or(0, |r| r.count);
+                let got = z
+                    .classes
+                    .iter()
+                    .find(|(v, _)| *v == class)
+                    .map_or(0, |(_, n)| *n);
+                assert_eq!(got, expected, "zone {} class {class}", z.zone_id);
+            }
+        }
+    }
+
+    #[test]
+    fn zonal_histogram_rejects_shape_mismatch() {
+        let values: Raster<f64> = Raster::new(2, 2);
+        let zones: Raster<i32> = Raster::new(2, 3);
+        assert!(zonal_histogram(&values, &zones, Some(0)).is_err());
+    }
 
     #[test]
     fn test_zonal_basic() {

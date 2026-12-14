@@ -3256,6 +3256,10 @@ pub enum StatisticsCommands {
     /// Zone 0 is background and is skipped unless --include-zero is given;
     /// cells equal to the zone raster's nodata and NaN values are always
     /// skipped.
+    ///
+    /// With --histogram the input is read as categories (e.g. land-cover
+    /// classes) and the output gives, for each zone, the number of cells of
+    /// every distinct input value, instead of the mean/min/max summary.
     Zonal {
         /// Input values raster
         input: PathBuf,
@@ -3271,6 +3275,16 @@ pub enum StatisticsCommands {
         /// Report zone 0 as a zone instead of treating it as background
         #[arg(long)]
         include_zero: bool,
+        /// Count the cells of each distinct input value per zone (class
+        /// histogram of a categorical raster) instead of computing summary
+        /// statistics. JSON lists, per zone, `classes` as {value, count}
+        /// pairs; CSV has one row per zone and one column per value, with
+        /// 0 where a zone has no cell of that value. Cell counts, not areas:
+        /// multiply by the cell area for surfaces. The input's NaN/nodata
+        /// cells are skipped. Refuses inputs with more than 65536 distinct
+        /// values (likely a continuous raster)
+        #[arg(long)]
+        histogram: bool,
     },
     /// Zonal statistics as raster (each cell = zone statistic)
     ///

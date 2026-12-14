@@ -8,6 +8,20 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Added
+
+- `statistics zonal --histogram`: per-zone class histogram of a categorical
+  raster (land cover, soil units, burn classes) in a single run. For each zone
+  it counts the cells of every distinct input value; JSON lists them per zone
+  as `{value, count}` pairs, and CSV gives one row per zone and one column per
+  value (0 where a zone has no cell of that value). Before, a class count per
+  zone took one `reclassify` plus one `zonal` run per class: 10 land-cover
+  classes over 2 years were 40 runs. NaN/nodata input cells, NaN zones and
+  zone 0 (unless `--include-zero`) are skipped, as in the summary mode, whose
+  output is unchanged. Inputs with more than 65,536 distinct values are
+  refused as not categorical. The library function is
+  `surtgis_algorithms::statistics::zonal_histogram`.
+
 ### Fixed
 
 - `statistics zonal` and `statistics zonal-raster` treated the NaN cells of a
