@@ -387,7 +387,7 @@ fn reproject_bbox_proj4rs(bbox: &BBox, target_epsg: u32) -> Option<BBox> {
     use proj4rs::Proj;
 
     let src = Proj::from_epsg_code(4326).ok()?;
-    let dst = Proj::from_epsg_code(target_epsg as u16).ok()?;
+    let dst = surtgis_core::warp::proj_from_epsg(target_epsg).ok()?;
 
     let corners = [
         (bbox.min_x, bbox.min_y),
@@ -574,6 +574,18 @@ mod tests {
             "expected metres y > 6M, got {}",
             r.min_y
         );
+    }
+
+    #[test]
+    #[cfg(feature = "projections")]
+    fn reproject_bbox_ease_grid_2_global() {
+        // EPSG:6933 is `+proj=cea`, which proj4rs only builds with its
+        // `esri` feature; before enabling it this returned None.
+        let bbox = BBox::new(10.0, 45.0, 10.0, 45.0);
+        let r = super::reproject_bbox_proj4rs(&bbox, 6933).expect("EPSG:6933 must load");
+        // Closed-form EASE-Grid 2.0 (and pyproj): (964 862.80, 5 180 102.33).
+        assert!((r.min_x - 964_862.802_509).abs() < 1e-3, "{}", r.min_x);
+        assert!((r.min_y - 5_180_102.328_839).abs() < 1e-3, "{}", r.min_y);
     }
 
     #[test]

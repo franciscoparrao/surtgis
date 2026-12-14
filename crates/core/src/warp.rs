@@ -148,6 +148,37 @@ impl GridSpec {
     }
 }
 
+/// EPSG codes whose crs-definitions string uses `+R_A` (sphere of the same
+/// area as the ellipsoid): 3973, 3974 (EASE-Grid 2.0 North/South, `laea`),
+/// 3975 (EASE-Grid 1.0 Global on WGS84, `cea`) and 9311 (US National Atlas
+/// Equal Area, `laea`). proj4rs 0.1.10 computes that sphere's radius as the
+/// bare area factor (≈ 0.998) instead of `a` times it, so these codes load
+/// but put every point about 6.4 million times too close to the origin.
+/// They are the only spherification tokens in crs-definitions 0.4.0.
+const PROJ4RS_BROKEN_R_A: [u32; 4] = [3973, 3974, 3975, 9311];
+
+/// Load the proj4rs definition of an EPSG code.
+///
+/// Every proj4rs lookup in the workspace goes through here, so codes that
+/// proj4rs would transform wrongly ([`PROJ4RS_BROKEN_R_A`]) fail with an
+/// explanation instead of producing silently wrong coordinates. Codes
+/// missing from crs-definitions, or whose projection proj4rs does not
+/// implement, fail with proj4rs's own error.
+pub fn proj_from_epsg(code: u32) -> Result<Proj> {
+    if PROJ4RS_BROKEN_R_A.contains(&code) {
+        return Err(Error::Other(format!(
+            "EPSG:{code} is defined on a `+R_A` authalic sphere, which proj4rs \
+             transforms incorrectly; use the ellipsoidal equivalent instead \
+             (e.g. EPSG:6933 for EASE-Grid 2.0 Global, EPSG:6931/6932 for \
+             EASE-Grid 2.0 North/South)"
+        )));
+    }
+    let code16 = u16::try_from(code)
+        .map_err(|_| Error::Other(format!("EPSG:{code} is outside the proj4rs database")))?;
+    Proj::from_epsg_code(code16)
+        .map_err(|e| Error::Other(format!("proj4rs failed to load EPSG:{code}: {e:?}")))
+}
+
 /// Coordinate transform between two EPSG CRSs, with the degrees/radians
 /// convention of proj4rs handled internally: callers always pass and
 /// receive CRS-native units (degrees for geographic CRSs, metres for
@@ -163,13 +194,9 @@ pub struct Transformer {
 impl Transformer {
     /// Build the `src_epsg → dst_epsg` transform.
     pub fn new(src_epsg: u32, dst_epsg: u32) -> Result<Self> {
-        let load = |code: u32| {
-            Proj::from_epsg_code(code as u16)
-                .map_err(|e| Error::Other(format!("proj4rs failed to load EPSG:{code}: {e:?}")))
-        };
         Ok(Transformer {
-            src: load(src_epsg)?,
-            dst: load(dst_epsg)?,
+            src: proj_from_epsg(src_epsg)?,
+            dst: proj_from_epsg(dst_epsg)?,
             src_epsg,
             dst_epsg,
         })
@@ -519,6 +546,62 @@ mod tests {
         let (lon2, lat2) = tf.inverse(x, y).unwrap();
         assert!((lon2 - lon).abs() < 1e-9 && (lat2 - lat).abs() < 1e-9);
         assert!(tf.src_is_geographic() && !tf.dst_is_geographic());
+    }
+
+    /// EPSG:6933 (WGS 84 / NSIDC EASE-Grid 2.0 Global, `+proj=cea
+    /// +lat_ts=30`) must load and match the ellipsoidal cylindrical
+    /// equal-area closed form. proj4rs only compiles `cea` with its `esri`
+    /// feature; without it this failed with `ProjectionNotFound`.
+    ///
+    /// References from the closed form x = a·k0·λ, y = a·q(φ)/(2·k0),
+    /// k0 = cos φts / √(1 − e² sin² φts), on WGS84; pyproj 3.6.1 gives the
+    /// same values to 1e-6 m.
+    #[test]
+    fn transformer_supports_ease_grid_2_global() {
+        let tf = Transformer::new(4326, 6933).unwrap();
+        for (lon, lat, ex, ey) in [
+            (10.0, 45.0, 964_862.802_509, 5_180_102.328_839),
+            (-70.6693, -33.4489, -6_818_617.884_935, -4_034_369.365_849),
+            (179.0, 85.0, 17_271_044.164_910, 7_314_040.889_812),
+        ] {
+            let (x, y) = tf.forward(lon, lat).unwrap();
+            assert!((x - ex).abs() < 1e-3, "x({lon},{lat}): {x} vs {ex}");
+            assert!((y - ey).abs() < 1e-3, "y({lon},{lat}): {y} vs {ey}");
+            let (lon2, lat2) = tf.inverse(x, y).unwrap();
+            assert!(
+                (lon2 - lon).abs() < 1e-9 && (lat2 - lat).abs() < 1e-7,
+                "round trip ({lon},{lat}) -> ({lon2},{lat2})"
+            );
+        }
+        assert!(!tf.dst_is_geographic());
+
+        // EPSG:3410 (EASE-Grid 1.0 Global, sphere R = 6 371 228 m) is the
+        // other usable `+proj=cea` code; closed form x = R·cos30°·λ,
+        // y = R·sin φ / cos30° (pyproj 3.6.1 agrees).
+        let (x, y) = Transformer::new(4326, 3410)
+            .unwrap()
+            .forward(10.0, 45.0)
+            .unwrap();
+        assert!((x - 963_010.774_649).abs() < 1e-3, "{x}");
+        assert!((y - 5_202_085.878_311).abs() < 1e-3, "{y}");
+    }
+
+    /// `+R_A` codes load in proj4rs 0.1.10 but come out about 6.4 million
+    /// times too small (pyproj puts lon 10, lat 45 at (962 977.40,
+    /// 5 201 905.58) in EPSG:3975; proj4rs returned (0.151, 0.813)), so
+    /// they must be refused rather than transformed.
+    #[test]
+    fn r_a_sphere_codes_are_refused() {
+        for code in [3973, 3974, 3975, 9311] {
+            let err = Transformer::new(4326, code).unwrap_err().to_string();
+            assert!(err.contains("R_A"), "EPSG:{code}: {err}");
+        }
+        // Codes beyond u16 are refused, not truncated onto another code.
+        assert!(proj_from_epsg(102_100).is_err());
+        // The ellipsoidal replacements named in the message do load.
+        for code in [6931, 6932, 6933] {
+            assert!(proj_from_epsg(code).is_ok(), "EPSG:{code}");
+        }
     }
 
     /// Warping onto the source's own grid is the identity for both

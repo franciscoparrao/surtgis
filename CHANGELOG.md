@@ -34,6 +34,27 @@ breaking changes only ship in a major version and are called out under a
   range now belong to no zone: they are skipped, as the help text already
   said, and `zonal-raster` writes NaN there. Integer zone rasters are
   unaffected.
+- `reproject` (and every other command that reprojects: STAC bbox
+  reprojection, `extract-patches`, fluvial and STAC GeoJSON output) failed on
+  EPSG:6933, WGS 84 / NSIDC EASE-Grid 2.0 Global, with `proj4rs failed to
+  load EPSG:6933: ProjectionNotFound`, so there was no global equal-area CRS
+  for area statistics. The definition was there; the cylindrical equal-area
+  projection (`+proj=cea`) was not compiled in. It now is, which also enables
+  EPSG:3410 (EASE-Grid 1.0 Global). Lon 10°, lat 45° maps to
+  (964 862.80 m, 5 180 102.33 m), equal to the closed form and to pyproj
+  within 1 mm. A 200 x 780 cell 0.05° grid over Chile (lon -76 to -66,
+  lat -56 to -17) reprojects in 0.01 s onto the same 200 x 817 cells as
+  `gdalwarp -r near`, with 0 cells different, and its area comes out
+  3,802,973 km², 0.02 % above the exact ellipsoidal area of that box.
+- `reproject --to EPSG:3973` (EASE-Grid 2.0 North) and EPSG:3974 (South)
+  wrote silently wrong rasters: these codes are defined on a `+R_A` authalic
+  sphere, and proj4rs 0.1.10 builds that sphere with a radius of about 1 m
+  instead of 6,371 km. A grid at lon 10°, lat 70° got its origin at
+  (0.06 m, -0.33 m) instead of (384 219 m, -2 179 013 m). These codes, and
+  EPSG:3975 and 9311 (same definition style), are now refused with a message
+  pointing to the ellipsoidal equivalents EPSG:6931, 6932 and 6933. EPSG
+  codes above 65,535 are now refused instead of being truncated onto an
+  unrelated code.
 
 ## [1.10.8] - 2026-12-10
 
