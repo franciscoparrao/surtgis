@@ -1397,3 +1397,92 @@ fn tpi_streams_a_tiled_geotiff() {
     }
     assert!(valid > 500, "{valid} valid cells");
 }
+
+/// Zone rasters stored as Float32 mark "no zone" with NaN (e.g. a
+/// country mask rasterized in GDAL). Those cells must not form a zone
+/// (they used to come out as `zone_id` -2147483648) and their values must
+/// not be counted anywhere, in `zonal` (JSON and CSV) and `zonal-raster`.
+#[test]
+fn zonal_skips_nan_zone_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let nan = f32::NAN;
+    #[rustfmt::skip]
+    let zones_v = vec![
+        1.0, 1.0, 2.0, 2.0,
+        1.0, nan, 2.0, 2.0,
+        nan, nan, 3.0, 3.0,
+        nan, 1.0, 3.0, 3.0,
+    ];
+    #[rustfmt::skip]
+    let values_v = vec![
+        1.0, 2.0, 3.0, 4.0,
+        5.0, 1000.0, 7.0, 8.0,
+        1000.0, 1000.0, 11.0, 12.0,
+        1000.0, 16.0, 15.0, 14.0,
+    ];
+    let t = GeoTransform::new(0.0, 4.0, 1.0, -1.0);
+    let values_path = dir.path().join("values.tif");
+    let mut values = Raster::from_vec(values_v, 4, 4).unwrap();
+    values.set_transform(t);
+    surtgis_core::io::write_geotiff::<f32, _>(&values, &values_path, None).unwrap();
+
+    // Without and with a declared NaN nodata: both must behave the same.
+    for (name, nodata) in [("plain", None), ("nd", Some(f32::NAN))] {
+        let zones_path = dir.path().join(format!("zones_{name}.tif"));
+        let mut zones = Raster::from_vec(zones_v.clone(), 4, 4).unwrap();
+        zones.set_transform(t);
+        zones.set_nodata(nodata);
+        surtgis_core::io::write_geotiff::<f32, _>(&zones, &zones_path, None).unwrap();
+
+        let json_path = dir.path().join(format!("{name}.json"));
+        surtgis_cmd()
+            .args(["statistics", "zonal", "--zones"])
+            .arg(&zones_path)
+            .arg(&values_path)
+            .arg(&json_path)
+            .assert()
+            .success();
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
+        let stats = doc["statistics"].as_array().unwrap();
+        let ids: Vec<i64> = stats
+            .iter()
+            .map(|z| z["zone_id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids, vec![1, 2, 3], "{name}: zones reported");
+        let counts: Vec<u64> = stats.iter().map(|z| z["count"].as_u64().unwrap()).collect();
+        assert_eq!(counts, vec![4, 4, 4], "{name}: NaN-zone cells counted");
+        let total: f64 = stats.iter().map(|z| z["sum"].as_f64().unwrap()).sum();
+        assert_eq!(total, 24.0 + 22.0 + 52.0, "{name}: NaN-zone values summed");
+
+        let csv_path = dir.path().join(format!("{name}.csv"));
+        surtgis_cmd()
+            .args(["statistics", "zonal", "--zones"])
+            .arg(&zones_path)
+            .arg(&values_path)
+            .arg(&csv_path)
+            .assert()
+            .success();
+        let csv = std::fs::read_to_string(&csv_path).unwrap();
+        assert!(!csv.contains("-2147483648"), "{name}: {csv}");
+        assert_eq!(csv.lines().count(), 4, "{name}: header + 3 zones\n{csv}");
+
+        let raster_path = dir.path().join(format!("{name}_count.tif"));
+        surtgis_cmd()
+            .args(["statistics", "zonal-raster", "--stat", "count", "--zones"])
+            .arg(&zones_path)
+            .arg(&values_path)
+            .arg(&raster_path)
+            .assert()
+            .success();
+        let out: Raster<f64> = surtgis_core::io::read_geotiff(&raster_path, None).unwrap();
+        for (i, z) in zones_v.iter().enumerate() {
+            let v = out.get(i / 4, i % 4).unwrap();
+            if z.is_nan() {
+                assert!(v.is_nan(), "{name}: no-zone cell {i} got {v}");
+            } else {
+                assert_eq!(v, 4.0, "{name}: cell {i}");
+            }
+        }
+    }
+}

@@ -8,6 +8,19 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Fixed
+
+- `statistics zonal` and `statistics zonal-raster` treated the NaN cells of a
+  floating-point zone raster (for example a Float32 country mask written by
+  GDAL or rasterio) as a zone. `zonal` reported them as an extra entry with
+  `zone_id` -2147483648 and counted their values in it; `zonal-raster` gave
+  those cells that fake zone's statistic. On a 4 x 4 test grid with 4 NaN
+  zone cells, the output had 4 zones instead of 3. NaN zone cells, cells equal
+  to the zone raster's nodata value and zone values outside the 32-bit integer
+  range now belong to no zone: they are skipped, as the help text already
+  said, and `zonal-raster` writes NaN there. Integer zone rasters are
+  unaffected.
+
 ## [1.10.8] - 2026-12-10
 
 The adaptive MFD implements MFD-md of Qin et al. (2007) and reproduces the

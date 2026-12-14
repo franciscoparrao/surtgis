@@ -7,7 +7,8 @@ use surtgis_algorithms::statistics::{
     FocalParams, FocalStatistic, ZonalStatistic, focal_statistics, global_morans_i, local_getis_ord,
 };
 use surtgis_algorithms::statistics::{zonal_statistics_raster_with, zonal_statistics_with};
-use surtgis_core::io::read_geotiff;
+use surtgis_core::io::read_geotiff_any;
+use surtgis_core::{Raster, RasterElement, dispatch_any};
 
 use crate::commands::StatisticsCommands;
 use crate::helpers::{done, read_dem, spinner, write_result};
@@ -46,6 +47,64 @@ fn parse_zonal_stat(s: &str) -> ZonalStatistic {
     }
 }
 
+/// Sentinel marking zone-raster cells that belong to no zone.
+const NO_ZONE: i32 = i32::MIN;
+
+/// Read a zone raster as integer zone ids, marking every cell that has
+/// no zone with an explicit nodata value.
+///
+/// A cell has no zone when it is NaN (float zone rasters, e.g. the output
+/// of `rasterize` or a Float32 GeoTIFF written by GDAL), equals the
+/// file's nodata value, or does not fit in an `i32`. Reading such a file
+/// straight into `Raster<i32>` turned NaN cells into `i32::MIN` without
+/// declaring it as nodata, so `statistics zonal` reported them as a zone
+/// with id -2147483648 and `zonal-raster` gave them that fake zone's
+/// statistic. Here those cells become [`NO_ZONE`] and the raster's nodata
+/// is set to it, which the zonal algorithms skip. Finite non-integer
+/// zone values are truncated toward zero, as before.
+fn read_zone_raster(path: &std::path::Path) -> Result<Raster<i32>> {
+    let any = read_geotiff_any(path, None).context("Failed to read zone raster")?;
+    Ok(dispatch_any!(any, r => zones_to_i32(r)))
+}
+
+/// Convert a zone raster of any sample type to `Raster<i32>`; see
+/// [`read_zone_raster`] for which cells become [`NO_ZONE`].
+fn zones_to_i32<T: RasterElement>(r: Raster<T>) -> Raster<i32> {
+    let (rows, cols) = r.shape();
+    let nodata = r.nodata();
+    let mut any_missing = false;
+    let data: Vec<i32> = r
+        .data()
+        .iter()
+        .map(|&v| {
+            // `is_nodata` is NaN-aware for floats and an equality test
+            // for integers; `to_f64` is exact for every zone sample type.
+            let z = if v.is_nodata(nodata) {
+                None
+            } else {
+                v.to_f64()
+                    .filter(|x| x.is_finite())
+                    .map(f64::trunc)
+                    .filter(|x| *x > f64::from(NO_ZONE) && *x <= f64::from(i32::MAX))
+                    .map(|x| x as i32)
+            };
+            z.unwrap_or_else(|| {
+                any_missing = true;
+                NO_ZONE
+            })
+        })
+        .collect();
+    let mut out = Raster::from_vec(data, rows, cols).expect("shape preserved by construction");
+    out.set_transform(*r.transform());
+    out.set_crs(r.crs().cloned());
+    out.set_nodata(if any_missing || nodata.is_some() {
+        Some(NO_ZONE)
+    } else {
+        None
+    });
+    out
+}
+
 pub fn handle(algorithm: StatisticsCommands, compress: bool) -> Result<()> {
     match algorithm {
         StatisticsCommands::Focal {
@@ -81,8 +140,7 @@ pub fn handle(algorithm: StatisticsCommands, compress: bool) -> Result<()> {
         } => {
             let values = read_dem(&input)?;
             let pb = spinner("Reading zones...");
-            let zone_raster: surtgis_core::Raster<i32> =
-                read_geotiff(&zones, None).context("Failed to read zone raster")?;
+            let zone_raster = read_zone_raster(&zones)?;
             pb.finish_and_clear();
 
             let start = Instant::now();
@@ -175,8 +233,7 @@ pub fn handle(algorithm: StatisticsCommands, compress: bool) -> Result<()> {
         } => {
             let values = read_dem(&input)?;
             let pb = spinner("Reading zones...");
-            let zone_raster: surtgis_core::Raster<i32> =
-                read_geotiff(&zones, None).context("Failed to read zone raster")?;
+            let zone_raster = read_zone_raster(&zones)?;
             pb.finish_and_clear();
 
             let start = Instant::now();
@@ -226,4 +283,41 @@ pub fn handle(algorithm: StatisticsCommands, compress: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn float_zones_nan_and_nodata_become_no_zone() {
+        let mut r =
+            Raster::from_vec(vec![1.0f32, f32::NAN, -9999.0, 2.9, -1.5, 3.0e10], 2, 3).unwrap();
+        r.set_nodata(Some(-9999.0));
+        let z = zones_to_i32(r);
+        assert_eq!(z.nodata(), Some(NO_ZONE));
+        let got: Vec<i32> = z.data().iter().copied().collect();
+        // NaN, the nodata sentinel and an out-of-range value have no zone;
+        // finite values truncate toward zero.
+        assert_eq!(got, vec![1, NO_ZONE, NO_ZONE, 2, -1, NO_ZONE]);
+    }
+
+    #[test]
+    fn integer_zones_keep_ids_and_map_nodata() {
+        let mut r = Raster::from_vec(vec![0u8, 1, 7, 255], 2, 2).unwrap();
+        r.set_nodata(Some(255));
+        let z = zones_to_i32(r);
+        assert_eq!(z.nodata(), Some(NO_ZONE));
+        let got: Vec<i32> = z.data().iter().copied().collect();
+        assert_eq!(got, vec![0, 1, 7, NO_ZONE]);
+
+        // No nodata and nothing missing: no nodata declared.
+        let r = Raster::from_vec(vec![3i32, -4, 5, 6], 2, 2).unwrap();
+        let z = zones_to_i32(r);
+        assert_eq!(z.nodata(), None);
+        assert_eq!(
+            z.data().iter().copied().collect::<Vec<_>>(),
+            vec![3, -4, 5, 6]
+        );
+    }
 }
