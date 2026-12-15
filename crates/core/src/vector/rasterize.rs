@@ -113,7 +113,29 @@ fn rasterize_single_polygon(
         rasterize_single_polygon_pointwise(polygon, transform, rows, cols, value, output);
         return;
     }
+    scanline_spans(polygon, transform, rows, cols, |row, c_start, c_end| {
+        for col in c_start..c_end {
+            // Last-writer-wins for overlapping polygons.
+            let _ = output.set(row, col, value);
+        }
+    });
+}
 
+/// Even-odd scanline traversal of `polygon` on a **north-up** grid: calls
+/// `span(row, c_start, c_end)` for every run of columns `c_start..c_end` of
+/// `row` whose cell centres fall inside the polygon (exterior minus holes).
+///
+/// Cell-centre rule: a centre on a vertical edge counts when it is on the
+/// span's left end (`[x_a, x_b)`), and an edge counts for a row when the
+/// row's centre `y` is in `[min(y0,y1), max(y0,y1))`. Callers must check
+/// [`GeoTransform::is_north_up`] first.
+fn scanline_spans(
+    polygon: &Polygon<f64>,
+    transform: &GeoTransform,
+    rows: usize,
+    cols: usize,
+    mut span: impl FnMut(usize, usize, usize),
+) {
     let bbox = match polygon.bounding_rect() {
         Some(r) => r,
         None => return,
@@ -168,9 +190,8 @@ fn rasterize_single_polygon(
             // the span when `c + 0.5 ∈ [col_a, col_b)`.
             let c_start = ((col_a - 0.5).ceil().max(0.0) as usize).min(cols);
             let c_end = ((col_b - 0.5).ceil().max(0.0) as usize).min(cols);
-            for col in c_start..c_end {
-                // Last-writer-wins for overlapping polygons.
-                let _ = output.set(row, col, value);
+            if c_start < c_end {
+                span(row, c_start, c_end);
             }
         }
     }
@@ -247,7 +268,10 @@ pub fn clip_raster_by_polygon(raster: &Raster<f64>, polygon: &Polygon<f64>) -> R
 
 /// Clip a raster by all polygons in a FeatureCollection (union of polygons).
 ///
-/// A cell is kept if it falls inside *any* polygon in the collection.
+/// A cell is kept if its centre falls inside *any* polygon in the collection
+/// (holes excluded). On north-up grids the mask is built with the same
+/// scanline fill as [`rasterize_polygons`], so `clip` and `rasterize` agree
+/// cell for cell; rotated grids use a per-cell point-in-polygon test.
 pub fn clip_raster(raster: &Raster<f64>, features: &FeatureCollection) -> Result<Raster<f64>> {
     if features.is_empty() {
         return Err(Error::Other(
@@ -275,13 +299,45 @@ pub fn clip_raster(raster: &Raster<f64>, features: &FeatureCollection) -> Result
         ));
     }
 
+    let (rows, cols) = raster.shape();
+    let transform = raster.transform();
+    if !transform.is_north_up() {
+        return Ok(clip_raster_pointwise(raster, &polygons));
+    }
+
+    // Scanline mask, the same rasterization `rasterize_polygons` uses: the
+    // cost is O(edges x rows spanned + filled cells), independent of how many
+    // polygons there are. The former point-in-polygon test per cell tried
+    // every polygon at every cell in the combined bbox, so a country outline
+    // with thousands of island rings (Natural Earth Chile on a 3600 x 14041
+    // grid) did not finish in 10 minutes; `rasterize` took 0.8 s on it.
+    let mut inside = vec![false; rows * cols];
+    for poly in &polygons {
+        scanline_spans(poly, transform, rows, cols, |row, c_start, c_end| {
+            inside[row * cols + c_start..row * cols + c_end].fill(true);
+        });
+    }
+
+    let mut output = raster.clone();
+    for (v, &keep) in output.data_mut().iter_mut().zip(inside.iter()) {
+        if !keep {
+            *v = f64::NAN;
+        }
+    }
+    Ok(output)
+}
+
+/// Per-cell point-in-polygon clip (cell kept when *any* polygon contains its
+/// centre). Used for rotated transforms, where scanlines are not horizontal
+/// in map space, and as the reference in tests.
+fn clip_raster_pointwise(raster: &Raster<f64>, polygons: &[&Polygon<f64>]) -> Raster<f64> {
     // Build combined bounding box from all polygons
     let mut combined_min_x = f64::INFINITY;
     let mut combined_min_y = f64::INFINITY;
     let mut combined_max_x = f64::NEG_INFINITY;
     let mut combined_max_y = f64::NEG_INFINITY;
 
-    for poly in &polygons {
+    for poly in polygons {
         if let Some(rect) = poly.bounding_rect() {
             combined_min_x = combined_min_x.min(rect.min().x);
             combined_min_y = combined_min_y.min(rect.min().y);
@@ -313,7 +369,7 @@ pub fn clip_raster(raster: &Raster<f64>, features: &FeatureCollection) -> Result
         }
     }
 
-    Ok(output)
+    output
 }
 
 #[cfg(test)]
@@ -609,5 +665,128 @@ mod tests {
             ])],
         );
         assert_scanline_matches_pointwise(&with_hole, &t);
+    }
+
+    /// Deterministic pseudo-random sequence (no `rand` dependency).
+    fn lcg(state: &mut u64) -> f64 {
+        *state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (*state >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// A "country" multipolygon: a concave jagged mainland with a lake hole
+    /// plus `n_islands` small 16-gon islands. No vertex is aligned to the
+    /// half-integer cell centres of a 1-unit grid.
+    fn country_features(n_islands: usize) -> FeatureCollection {
+        let mut seed = 7u64;
+        let mut coast = Vec::new();
+        for k in 0..=400 {
+            let y = 5.03 + 90.0 * k as f64 / 400.0;
+            coast.push(Coord {
+                x: 40.11 + 6.0 * (k as f64 * 0.37).sin() + lcg(&mut seed),
+                y,
+            });
+        }
+        coast.push(Coord { x: 95.07, y: 95.03 });
+        coast.push(Coord { x: 95.07, y: 5.03 });
+        coast.push(coast[0]);
+        let lake = geo_types::LineString::new(vec![
+            Coord { x: 60.13, y: 40.17 },
+            Coord { x: 75.21, y: 40.17 },
+            Coord { x: 75.21, y: 52.29 },
+            Coord { x: 60.13, y: 52.29 },
+            Coord { x: 60.13, y: 40.17 },
+        ]);
+        let mut polys = vec![Polygon::new(geo_types::LineString::new(coast), vec![lake])];
+        for _ in 0..n_islands {
+            let cx = 2.0 + 30.0 * lcg(&mut seed);
+            let cy = 2.0 + 95.0 * lcg(&mut seed);
+            let r = 0.4 + 2.5 * lcg(&mut seed);
+            let mut ring: Vec<Coord<f64>> = (0..16)
+                .map(|t| {
+                    let a = std::f64::consts::TAU * t as f64 / 16.0;
+                    let rr = r * (1.0 + 0.3 * (3.0 * a).sin());
+                    Coord {
+                        x: cx + rr * a.cos(),
+                        y: cy + rr * a.sin(),
+                    }
+                })
+                .collect();
+            ring.push(ring[0]);
+            polys.push(Polygon::new(geo_types::LineString::new(ring), vec![]));
+        }
+        let mut fc = FeatureCollection::new();
+        fc.push(Feature::new(Geometry::MultiPolygon(
+            geo_types::MultiPolygon(polys),
+        )));
+        fc
+    }
+
+    #[test]
+    fn test_clip_scanline_equals_pointwise_on_many_rings() {
+        // Regression for the field report "clip --polygon is very slow with
+        // complex multipolygons": the scanline mask must keep exactly the
+        // cells the former per-cell point-in-polygon test kept.
+        let mut raster = Raster::filled(100, 100, 0.0_f64);
+        for (i, v) in raster.data_mut().iter_mut().enumerate() {
+            *v = (i % 251) as f64;
+        }
+        raster.set_transform(GeoTransform::new(0.0, 100.0, 1.0, -1.0));
+        let fc = country_features(300);
+
+        let fast = clip_raster(&raster, &fc).unwrap();
+        let polys: Vec<&Polygon<f64>> = match &fc.iter().next().unwrap().geometry {
+            Some(Geometry::MultiPolygon(mp)) => mp.0.iter().collect(),
+            _ => unreachable!(),
+        };
+        let slow = clip_raster_pointwise(&raster, &polys);
+
+        let mut kept = 0;
+        for (a, b) in fast.data().iter().zip(slow.data().iter()) {
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "scanline and pointwise clips differ"
+            );
+            kept += a.is_finite() as usize;
+        }
+        // Not a trivial mask: islands, mainland and the lake all matter.
+        assert!(kept > 2000 && kept < 8000, "kept {kept} cells");
+        assert!(fast.get(54, 67).unwrap().is_nan(), "lake (hole) cell kept");
+    }
+
+    #[test]
+    fn test_clip_mask_equals_rasterize_mask() {
+        // clip and rasterize share one cell-centre rule on north-up grids.
+        let t = GeoTransform::new(0.0, 100.0, 1.0, -1.0);
+        let mut raster = Raster::filled(100, 100, 1.0_f64);
+        raster.set_transform(t);
+        let fc = country_features(200);
+        let clipped = clip_raster(&raster, &fc).unwrap();
+        let burned = rasterize_polygons(&fc, &t, 100, 100, None, None).unwrap();
+        for (a, b) in clipped.data().iter().zip(burned.data().iter()) {
+            assert_eq!(a.is_finite(), b.is_finite());
+        }
+    }
+
+    #[test]
+    fn test_clip_rotated_transform_uses_pointwise() {
+        // A rotated grid cannot use horizontal scanlines: it must still clip
+        // (per-cell fallback) and match the pointwise reference.
+        let mut raster = Raster::filled(20, 20, 3.0_f64);
+        let mut t = GeoTransform::new(0.0, 20.0, 1.0, -1.0);
+        t.row_rotation = 0.05;
+        raster.set_transform(t);
+        let poly = rect_polygon(4.3, 5.2, 14.7, 15.6);
+        let mut fc = FeatureCollection::new();
+        fc.push(Feature::new(Geometry::Polygon(poly.clone())));
+        let a = clip_raster(&raster, &fc).unwrap();
+        let b = clip_raster_pointwise(&raster, &[&poly]);
+        let kept = a.data().iter().filter(|v| v.is_finite()).count();
+        assert!(kept > 50 && kept < 400);
+        for (x, y) in a.data().iter().zip(b.data().iter()) {
+            assert_eq!(x.to_bits(), y.to_bits());
+        }
     }
 }

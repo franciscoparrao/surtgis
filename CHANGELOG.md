@@ -78,6 +78,20 @@ breaking changes only ship in a major version and are called out under a
   pointing to the ellipsoidal equivalents EPSG:6931, 6932 and 6933. EPSG
   codes above 65,535 are now refused instead of being truncated onto an
   unrelated code.
+- `clip --polygon` was very slow with complex multipolygons: it tested every
+  cell of the polygons' bounding box against every polygon, so a country
+  outline with thousands of island rings (Natural Earth 1:10m Chile on a
+  3,600 x 14,041 grid) did not finish in 10 minutes, while `rasterize` took
+  0.8 s on the same inputs. The mask is now built with the same scanline fill
+  `rasterize` uses. On a synthetic Chile-like multipolygon (3,002 rings,
+  95,009 vertices) over a 2,000 x 6,000 grid, `clip` went from more than
+  300 s (stopped) to 0.8 s; with 302 rings it went from 240 s to 0.5 s and
+  wrote the same raster, cell for cell. Cells are still kept when their
+  centre is inside a polygon, so results only change for a cell centre lying
+  exactly on a polygon edge: the left and bottom edges now keep it, as
+  `rasterize` (and GDAL) already did. `clip` and `rasterize` now produce the
+  same mask. Rotated grids keep the per-cell test. The crop to the polygons'
+  extent is unchanged.
 
 ## [1.10.8] - 2026-12-10
 
