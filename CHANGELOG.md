@@ -47,6 +47,17 @@ breaking changes only ship in a major version and are called out under a
   raster in `rasterize`. `"EPSG:32767"` is read as an unknown CRS, which is
   not compared, so GeoJSON files written for the old behaviour still
   rasterize against MODIS tiles.
+- `rasterize --help` now states the CRS rule that 1.10 started enforcing,
+  which users only discovered from the error message: the vector must be in
+  the reference raster's CRS (nothing is reprojected), and the command fails
+  when both CRSs are known and differ. It explains that a GeoJSON without a
+  `crs` member is WGS84 lon/lat (RFC 7946), so a GeoJSON in projected
+  coordinates must declare the legacy member, `"crs": {"type": "name",
+  "properties": {"name": "EPSG:32719"}}`; that a CRS without an EPSG code
+  (MODIS sinusoidal) can be given as a PROJ string, which is checked, or as
+  `EPSG:32767` (user-defined), which skips the check; and where .shp and
+  .gpkg take their CRS from. A smoke test runs each of the 7 documented
+  cases against the binary so the help and the behaviour cannot drift apart.
 - `statistics zonal` and `statistics zonal-raster` treated the NaN cells of a
   floating-point zone raster (for example a Float32 country mask written by
   GDAL or rasterio) as a zone. `zonal` reported them as an extra entry with

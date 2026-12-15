@@ -324,6 +324,26 @@ pub enum Commands {
         pixel_size: Option<f64>,
     },
     /// Rasterize a vector file to a raster grid (.geojson, .shp, .gpkg)
+    ///
+    /// The vector coordinates must be in the reference raster's CRS: nothing
+    /// is reprojected. When both CRSs are known and differ, the command
+    /// fails; reproject the vector first (e.g. `ogr2ogr -t_srs EPSG:32719`).
+    /// When either CRS is unknown, no check is made and the coordinates are
+    /// taken as raster coordinates. A .shp takes its CRS from the .prj
+    /// sidecar and a .gpkg from its spatial reference table.
+    ///
+    /// A GeoJSON without a "crs" member is WGS84 longitude/latitude
+    /// (RFC 7946), so a GeoJSON in projected coordinates is rejected against
+    /// a projected raster unless it declares its CRS with the legacy member
+    /// at the top level: "crs": {"type": "name", "properties": {"name":
+    /// "EPSG:32719"}} (the form "urn:ogc:def:crs:EPSG::32719" also works).
+    ///
+    /// For a CRS without an EPSG code, such as the MODIS sinusoidal grid,
+    /// the name can be a PROJ string ("+proj=sinu +lon_0=0 +x_0=0 +y_0=0
+    /// +R=6371007.181 +units=m +no_defs"), which is checked against the
+    /// raster, or "EPSG:32767" (GeoTIFF's "user-defined" code), which
+    /// marks the CRS as unknown and skips the check. A name that cannot be
+    /// parsed also counts as unknown.
     Rasterize {
         /// Input vector file (.geojson, .shp, .gpkg)
         input: PathBuf,

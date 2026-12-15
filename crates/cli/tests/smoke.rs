@@ -1586,3 +1586,138 @@ fn zonal_histogram_counts_classes_per_zone() {
     assert!(doc.get("mode").is_none());
     assert_eq!(doc["statistics"][0]["mean"], 12.5);
 }
+
+/// Field report (Chile metrics from Planetary Computer): since 1.10
+/// `rasterize` refuses a vector whose CRS differs from the raster's, and a
+/// GeoJSON in projected coordinates only passes if it declares the legacy
+/// `crs` member. The help now says so; this pins every case the help
+/// documents to the behaviour, so the two cannot drift apart.
+#[test]
+fn rasterize_help_documents_the_crs_rule_it_enforces() {
+    let help = surtgis_cmd()
+        .args(["rasterize", "--help"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let help = String::from_utf8(help).unwrap();
+    for needle in [
+        "must be in the reference raster's CRS",
+        "RFC 7946",
+        "\"crs\": {\"type\": \"name\", \"properties\": {\"name\":",
+        "urn:ogc:def:crs:EPSG::32719",
+        "+proj=sinu",
+        "EPSG:32767",
+        ".prj",
+    ] {
+        assert!(help.contains(needle), "rasterize --help lacks {needle:?}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let geojson = |name: &str, crs_name: Option<&str>, x0: f64, y0: f64| {
+        let crs = crs_name.map_or(String::new(), |n| {
+            format!(r#""crs": {{"type": "name", "properties": {{"name": "{n}"}}}},"#)
+        });
+        let (x1, y1) = (x0 + 600.0, y0 - 600.0);
+        let path = dir.path().join(name);
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"type": "FeatureCollection", {crs} "features": [{{"type": "Feature",
+                "properties": {{}}, "geometry": {{"type": "Polygon", "coordinates":
+                [[[{x0}, {y0}], [{x1}, {y0}], [{x1}, {y1}], [{x0}, {y1}], [{x0}, {y0}]]]}}}}]}}"#
+            ),
+        )
+        .unwrap();
+        path
+    };
+    let run = |reference: &Path, vector: &Path, out: &str| {
+        surtgis_cmd()
+            .arg("rasterize")
+            .arg("--reference")
+            .arg(reference)
+            .arg(vector)
+            .arg(dir.path().join(out))
+            .assert()
+    };
+    let covered = |out: &str| {
+        let r: Raster<f64> = surtgis_core::io::read_geotiff(&dir.path().join(out), None).unwrap();
+        r.data().iter().filter(|v| v.is_finite()).count()
+    };
+
+    // UTM 19S reference, 100 m cells; the polygon covers 6 x 6 of them.
+    let utm = dir.path().join("utm.tif");
+    let (ux, uy) = (398_100.0, 7_235_900.0);
+    write_raster(
+        &utm,
+        20,
+        20,
+        GeoTransform::new(ux, uy, 100.0, -100.0),
+        32719,
+        |_, _| 0.0,
+    );
+
+    // No "crs" member: WGS84 by RFC 7946, so UTM coordinates are refused.
+    run(
+        &utm,
+        &geojson("none.geojson", None, ux + 200.0, uy - 200.0),
+        "a.tif",
+    )
+    .failure()
+    .stderr(predicate::str::contains("does not match raster CRS"));
+    // Declared EPSG code, in both documented spellings.
+    for (i, name) in ["EPSG:32719", "urn:ogc:def:crs:EPSG::32719"]
+        .iter()
+        .enumerate()
+    {
+        let out = format!("epsg{i}.tif");
+        let v = geojson(
+            &format!("epsg{i}.geojson"),
+            Some(name),
+            ux + 200.0,
+            uy - 200.0,
+        );
+        run(&utm, &v, &out).success();
+        assert_eq!(covered(&out), 36, "{name}");
+    }
+    // A different declared EPSG code is refused.
+    run(
+        &utm,
+        &geojson("other.geojson", Some("EPSG:32718"), ux + 200.0, uy - 200.0),
+        "b.tif",
+    )
+    .failure()
+    .stderr(predicate::str::contains("does not match raster CRS"));
+    // "EPSG:32767" (user-defined) is unknown: not checked.
+    run(
+        &utm,
+        &geojson("ud.geojson", Some("EPSG:32767"), ux + 200.0, uy - 200.0),
+        "ud.tif",
+    )
+    .success();
+    assert_eq!(covered("ud.tif"), 36);
+
+    // MODIS sinusoidal reference (no EPSG code): a PROJ string matches it.
+    let sinu = "+proj=sinu +lon_0=0 +x_0=0 +y_0=0 +R=6371007.181 +units=m +no_defs";
+    let (sx, sy) = (-7_000_000.0, -3_000_000.0);
+    let mut s: Raster<f64> = Raster::new(20, 20);
+    s.set_transform(GeoTransform::new(sx, sy, 100.0, -100.0));
+    s.set_crs(Some(surtgis_core::CRS::from_proj(sinu)));
+    let modis = dir.path().join("modis.tif");
+    surtgis_core::io::write_geotiff(&s, &modis, None).unwrap();
+    run(
+        &modis,
+        &geojson("sinu_none.geojson", None, sx + 200.0, sy - 200.0),
+        "c.tif",
+    )
+    .failure()
+    .stderr(predicate::str::contains("does not match raster CRS"));
+    run(
+        &modis,
+        &geojson("sinu.geojson", Some(sinu), sx + 200.0, sy - 200.0),
+        "sinu.tif",
+    )
+    .success();
+    assert_eq!(covered("sinu.tif"), 36);
+}
