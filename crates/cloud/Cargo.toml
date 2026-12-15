@@ -22,7 +22,7 @@ wasm = ["dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys"]
 zarr = ["dep:zarrs", "dep:zarrs_object_store", "dep:zarrs_storage", "dep:object_store", "dep:chrono"]
 netcdf = ["dep:netcdf", "dep:chrono"]
 grib = ["dep:grib"]
-projections = ["dep:proj4rs"]
+projections = ["dep:proj4rs", "surtgis-core/projections"]
 # Experimental composite building blocks (audit R8) — exempt from the 1.x
 # stability guarantee; API may change in minor releases.
 unstable = []

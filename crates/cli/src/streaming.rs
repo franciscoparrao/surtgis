@@ -232,21 +232,11 @@ pub fn fetch_stac_asset(
     let mut reader = CogReaderBlocking::open(&href, opts).context("Failed to open remote COG")?;
 
     // Auto-reproject bbox if COG is in a projected CRS
-    let read_bb = {
-        use surtgis_cloud::reproject;
-        let epsg = item
-            .epsg()
-            .or_else(|| reader.metadata().crs.as_ref().and_then(|c| c.epsg()));
-        if let Some(epsg) = epsg {
-            if !reproject::is_wgs84(epsg) {
-                reproject::reproject_bbox_to_cog(bbox, epsg)
-            } else {
-                *bbox
-            }
-        } else {
-            *bbox
-        }
-    };
+    let read_bb = surtgis_cloud::reproject::bbox_in_cog_crs(
+        bbox,
+        item.epsg(),
+        reader.metadata().crs.as_ref(),
+    );
 
     let raster: surtgis_core::Raster<f64> = reader
         .read_bbox(&read_bb, None)

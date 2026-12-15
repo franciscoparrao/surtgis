@@ -32,6 +32,7 @@ algorithms,zevenbergen_thorne,variant,derivative scheme behind slope and curvatu
 algorithms,zonal_statistics_raster,variant,raster-zone form of zonal_statistics
 algorithms,zonal_statistics_raster_with,variant,raster-zone form of zonal_statistics
 algorithms,zonal_statistics_with,variant,parameterised form of zonal_statistics
+algorithms,zonal_histogram,variant,categorical (count per class) form of zonal_statistics
 algorithms,build_stream_graph,utility,stream network data structure
 algorithms,cell_dimensions,utility,grid geometry
 algorithms,par_map_rows,utility,parallel iteration helper

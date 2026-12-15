@@ -3,6 +3,9 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+pub mod geokeys;
+pub use geokeys::Sinusoidal;
+
 /// Coordinate Reference System representation
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CRS {
@@ -72,6 +75,12 @@ impl CRS {
         self.proj.as_deref()
     }
 
+    /// Sinusoidal parameters when this CRS is a `+proj=sinu` PROJ string
+    /// (the MODIS land grid, read from a GeoTIFF's user-defined GeoKeys).
+    pub fn sinusoidal(&self) -> Option<Sinusoidal> {
+        self.proj.as_deref().and_then(Sinusoidal::from_proj_string)
+    }
+
     /// Whether this CRS is geographic (longitude/latitude in degrees).
     ///
     /// Detection is heuristic but covers the practical cases:
@@ -112,9 +121,18 @@ impl CRS {
             return a == b;
         }
 
-        // If both have PROJ, compare
+        // If both have PROJ, compare: parameter order and spacing do not
+        // matter, nor do numeric spellings ("+R=6371007.181" vs
+        // "+R=6371007.1810") for a sinusoidal CRS.
         if let (Some(a), Some(b)) = (&self.proj, &other.proj) {
-            return a == b;
+            if let (Some(sa), Some(sb)) = (self.sinusoidal(), other.sinusoidal()) {
+                return sa == sb;
+            }
+            let mut ta: Vec<&str> = a.split_whitespace().collect();
+            let mut tb: Vec<&str> = b.split_whitespace().collect();
+            ta.sort_unstable();
+            tb.sort_unstable();
+            return ta == tb;
         }
 
         false

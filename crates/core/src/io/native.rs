@@ -583,28 +583,18 @@ where
     (0..img.spp).map(|b| select_band(&img, b)).collect()
 }
 
-/// Attempt to read CRS EPSG code from GeoKeyDirectory tag
+/// Read the CRS from the GeoKey directory (34735) and its double
+/// parameters (34736): an EPSG code, or a user-defined sinusoidal CRS
+/// (MODIS). See [`crate::crs::geokeys::crs_from_geokeys`].
 pub(crate) fn read_crs<R: std::io::Read + std::io::Seek>(
     decoder: &mut Decoder<R>,
 ) -> Option<crate::crs::CRS> {
     let geokeys = decoder.get_tag_u16_vec(Tag::Unknown(34735)).ok()?;
-    if geokeys.len() < 4 {
-        return None;
-    }
-    let num_keys = geokeys[3] as usize;
-    for i in 0..num_keys {
-        let base = 4 + i * 4;
-        if base + 3 >= geokeys.len() {
-            break;
-        }
-        let key_id = geokeys[base];
-        let value = geokeys[base + 3];
-        // ProjectedCSTypeGeoKey (3072) or GeographicTypeGeoKey (2048)
-        if (key_id == 3072 || key_id == 2048) && value > 0 {
-            return Some(crate::crs::CRS::from_epsg(value as u32));
-        }
-    }
-    None
+    let dir: Vec<u32> = geokeys.iter().map(|&k| k as u32).collect();
+    let doubles = decoder
+        .get_tag_f64_vec(Tag::Unknown(34736))
+        .unwrap_or_default();
+    crate::crs::geokeys::crs_from_geokeys(&dir, &doubles)
 }
 
 /// GTRasterTypeGeoKey (1025) from the GeoKeyDirectory: 1 = PixelIsArea,
@@ -889,10 +879,15 @@ where
     dir.write_tag(Tag::Unknown(33922), tiepoint.as_slice())
         .map_err(|e| Error::Other(format!("Cannot write tiepoint tag: {}", e)))?;
 
-    // GeoKeyDirectoryTag (34735)
-    let geokeys = geokeys_for_crs(crs);
+    // GeoKeyDirectoryTag (34735), plus GeoDoubleParamsTag (34736) for a
+    // user-defined (sinusoidal) CRS.
+    let (geokeys, geodoubles) = crate::crs::geokeys::geokeys_for_crs(crs);
     dir.write_tag(Tag::Unknown(34735), geokeys.as_slice())
         .map_err(|e| Error::Other(format!("Cannot write geokey tag: {}", e)))?;
+    if !geodoubles.is_empty() {
+        dir.write_tag(Tag::Unknown(34736), geodoubles.as_slice())
+            .map_err(|e| Error::Other(format!("Cannot write geodouble tag: {}", e)))?;
+    }
 
     // GDAL_NODATA tag (42113) — write as ASCII string
     if let Some(nd_f64) = nodata_f64 {
@@ -909,67 +904,6 @@ where
     }
 
     Ok(())
-}
-
-/// GeoKeyDirectoryTag (34735) payload for a raster's CRS.
-///
-/// GeoKey structure: `[KeyDirectoryVersion, KeyRevision, MinorRevision,
-/// NumberOfKeys, KeyID, TIFFTagLocation, Count, Value_Offset, ...]`.
-fn geokeys_for_crs(crs: Option<&crate::crs::CRS>) -> Vec<u16> {
-    if let Some(crs) = crs {
-        if let Some(epsg) = crs.epsg() {
-            if epsg == 4326 {
-                // Geographic CRS (WGS84)
-                vec![
-                    1,
-                    1,
-                    0,
-                    3, // Version 1.1.0, 3 keys
-                    1024,
-                    0,
-                    1,
-                    2, // GTModelTypeGeoKey = ModelTypeGeographic
-                    1025,
-                    0,
-                    1,
-                    1, // GTRasterTypeGeoKey = RasterPixelIsArea
-                    2048,
-                    0,
-                    1,
-                    epsg as u16, // GeographicTypeGeoKey = EPSG code
-                ]
-            } else {
-                // Projected CRS (e.g., UTM zones EPSG:326xx/327xx)
-                vec![
-                    1,
-                    1,
-                    0,
-                    3, // Version 1.1.0, 3 keys
-                    1024,
-                    0,
-                    1,
-                    1, // GTModelTypeGeoKey = ModelTypeProjected
-                    1025,
-                    0,
-                    1,
-                    1, // GTRasterTypeGeoKey = RasterPixelIsArea
-                    3072,
-                    0,
-                    1,
-                    epsg as u16, // ProjectedCSTypeGeoKey = EPSG code
-                ]
-            }
-        } else {
-            // CRS without EPSG code — write generic projected
-            vec![
-                1, 1, 0, 2, 1024, 0, 1, 1, // ModelTypeProjected
-                1025, 0, 1, 1, // RasterPixelIsArea
-            ]
-        }
-    } else {
-        // No CRS — write generic projected (backward compatible)
-        vec![1, 1, 0, 2, 1024, 0, 1, 1, 1025, 0, 1, 1]
-    }
 }
 
 /// Write a Raster to a GeoTIFF file
@@ -1310,53 +1244,13 @@ where
         .write_tag(Tag::Unknown(33922), tiepoint.as_slice())
         .map_err(|e| Error::Other(format!("Cannot write tiepoint tag: {}", e)))?;
 
-    let geokeys: Vec<u16> = if let Some(crs) = meta.crs() {
-        if let Some(epsg) = crs.epsg() {
-            if epsg == 4326 {
-                vec![
-                    1,
-                    1,
-                    0,
-                    3,
-                    1024,
-                    0,
-                    1,
-                    2,
-                    1025,
-                    0,
-                    1,
-                    1,
-                    2048,
-                    0,
-                    1,
-                    epsg as u16,
-                ]
-            } else {
-                vec![
-                    1,
-                    1,
-                    0,
-                    3,
-                    1024,
-                    0,
-                    1,
-                    1,
-                    1025,
-                    0,
-                    1,
-                    1,
-                    3072,
-                    0,
-                    1,
-                    epsg as u16,
-                ]
-            }
-        } else {
-            vec![1, 1, 0, 2, 1024, 0, 1, 1, 1025, 0, 1, 1]
-        }
-    } else {
-        vec![1, 1, 0, 2, 1024, 0, 1, 1, 1025, 0, 1, 1]
-    };
+    let (geokeys, geodoubles) = crate::crs::geokeys::geokeys_for_crs(meta.crs());
+    if !geodoubles.is_empty() {
+        image
+            .encoder()
+            .write_tag(Tag::Unknown(34736), geodoubles.as_slice())
+            .map_err(|e| Error::Other(format!("Cannot write geodouble tag: {}", e)))?;
+    }
     image
         .encoder()
         .write_tag(Tag::Unknown(34735), geokeys.as_slice())
@@ -2154,6 +2048,42 @@ mod tests {
             gk.windows(2).any(|w| w[0] == 3072 && w[1] == 0) && gk.contains(&32719),
             "EPSG:32719 missing from GeoKeyDirectory: {:?}",
             gk
+        );
+    }
+
+    /// A MODIS sinusoidal CRS (no EPSG code) survives write -> read, in
+    /// the plain, compressed-streaming and COG writers alike. Before, the
+    /// writers knew EPSG codes only and dropped it.
+    #[test]
+    fn sinusoidal_crs_round_trips_through_writers() {
+        let modis = crate::crs::CRS::from_proj(crate::crs::Sinusoidal::MODIS.to_proj_string());
+        let mut r: Raster<f32> = Raster::new(4, 4);
+        r.set_transform(GeoTransform::new(
+            -6_671_703.118,
+            -3_335_851.559,
+            463.312_716_528_333_3,
+            -463.312_716_528_333_3,
+        ));
+        r.set_crs(Some(modis.clone()));
+        let dir = TempDir::new().unwrap();
+
+        let plain = dir.path().join("plain.tif");
+        write_geotiff(&r, &plain, None).unwrap();
+        let back: Raster<f32> = read_geotiff(&plain, None).unwrap();
+        assert!(
+            back.crs().unwrap().is_equivalent(&modis),
+            "{:?}",
+            back.crs()
+        );
+        assert_eq!(back.crs().unwrap().epsg(), None);
+
+        let cog = dir.path().join("cog.tif");
+        crate::io::write_cog(&r, &cog, &crate::io::CogOptions::default()).unwrap();
+        let back: Raster<f32> = read_geotiff(&cog, None).unwrap();
+        assert!(
+            back.crs().unwrap().is_equivalent(&modis),
+            "{:?}",
+            back.crs()
         );
     }
 

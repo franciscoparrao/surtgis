@@ -67,7 +67,7 @@ fn to_wgs84(x: f64, y: f64, src_epsg: u32) -> Option<(f64, f64)> {
     if src_epsg == 4326 {
         return Some((x, y));
     }
-    let src = Proj::from_epsg_code(src_epsg as u16).ok()?;
+    let src = surtgis_core::warp::proj_from_epsg(src_epsg).ok()?;
     let dst = Proj::from_epsg_code(4326).ok()?;
     let mut pt = (x, y, 0.0_f64);
     proj4rs::transform::transform(&src, &dst, &mut pt).ok()?;

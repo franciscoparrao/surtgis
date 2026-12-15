@@ -156,11 +156,8 @@ pub fn cog_cache_key(href: &str, bb: &BBox) -> String {
 pub fn reproject_bbox_between_crs(bbox: &BBox, from_epsg: u32, to_epsg: u32) -> BBox {
     #[cfg(feature = "projections")]
     {
-        use proj4rs::Proj;
-        if let (Ok(src), Ok(dst)) = (
-            Proj::from_epsg_code(from_epsg as u16),
-            Proj::from_epsg_code(to_epsg as u16),
-        ) {
+        use surtgis_core::warp::proj_from_epsg;
+        if let (Ok(src), Ok(dst)) = (proj_from_epsg(from_epsg), proj_from_epsg(to_epsg)) {
             let corners = [
                 (bbox.min_x, bbox.min_y),
                 (bbox.min_x, bbox.max_y),

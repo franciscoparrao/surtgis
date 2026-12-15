@@ -58,6 +58,8 @@ Zonal statistics per zone, written as JSON (or CSV)
 
 Zone 0 is background and is skipped unless --include-zero is given; cells equal to the zone raster's nodata and NaN values are always skipped.
 
+With --histogram the input is read as categories (e.g. land-cover classes) and the output gives, for each zone, the number of cells of every distinct input value, instead of the mean/min/max summary.
+
 Usage: surtgis statistics zonal [OPTIONS] --zones <ZONES> <INPUT> <OUTPUT>
 
 Arguments:
@@ -87,6 +89,9 @@ Options:
 
       --streaming
           Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+
+      --histogram
+          Count the cells of each distinct input value per zone (class histogram of a categorical raster) instead of computing summary statistics. JSON lists, per zone, `classes` as {value, count} pairs; CSV has one row per zone and one column per value, with 0 where a zone has no cell of that value. Cell counts, not areas: multiply by the cell area for surfaces. The input's NaN/nodata cells are skipped. Refuses inputs with more than 65536 distinct values (likely a continuous raster)
 
       --max-memory <MAX_MEMORY>
           Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM

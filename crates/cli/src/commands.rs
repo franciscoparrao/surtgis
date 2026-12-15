@@ -324,6 +324,26 @@ pub enum Commands {
         pixel_size: Option<f64>,
     },
     /// Rasterize a vector file to a raster grid (.geojson, .shp, .gpkg)
+    ///
+    /// The vector coordinates must be in the reference raster's CRS: nothing
+    /// is reprojected. When both CRSs are known and differ, the command
+    /// fails; reproject the vector first (e.g. `ogr2ogr -t_srs EPSG:32719`).
+    /// When either CRS is unknown, no check is made and the coordinates are
+    /// taken as raster coordinates. A .shp takes its CRS from the .prj
+    /// sidecar and a .gpkg from its spatial reference table.
+    ///
+    /// A GeoJSON without a "crs" member is WGS84 longitude/latitude
+    /// (RFC 7946), so a GeoJSON in projected coordinates is rejected against
+    /// a projected raster unless it declares its CRS with the legacy member
+    /// at the top level: "crs": {"type": "name", "properties": {"name":
+    /// "EPSG:32719"}} (the form "urn:ogc:def:crs:EPSG::32719" also works).
+    ///
+    /// For a CRS without an EPSG code, such as the MODIS sinusoidal grid,
+    /// the name can be a PROJ string ("+proj=sinu +lon_0=0 +x_0=0 +y_0=0
+    /// +R=6371007.181 +units=m +no_defs"), which is checked against the
+    /// raster, or "EPSG:32767" (GeoTIFF's "user-defined" code), which
+    /// marks the CRS as unknown and skips the check. A name that cannot be
+    /// parsed also counts as unknown.
     Rasterize {
         /// Input vector file (.geojson, .shp, .gpkg)
         input: PathBuf,
@@ -3256,6 +3276,10 @@ pub enum StatisticsCommands {
     /// Zone 0 is background and is skipped unless --include-zero is given;
     /// cells equal to the zone raster's nodata and NaN values are always
     /// skipped.
+    ///
+    /// With --histogram the input is read as categories (e.g. land-cover
+    /// classes) and the output gives, for each zone, the number of cells of
+    /// every distinct input value, instead of the mean/min/max summary.
     Zonal {
         /// Input values raster
         input: PathBuf,
@@ -3271,6 +3295,16 @@ pub enum StatisticsCommands {
         /// Report zone 0 as a zone instead of treating it as background
         #[arg(long)]
         include_zero: bool,
+        /// Count the cells of each distinct input value per zone (class
+        /// histogram of a categorical raster) instead of computing summary
+        /// statistics. JSON lists, per zone, `classes` as {value, count}
+        /// pairs; CSV has one row per zone and one column per value, with
+        /// 0 where a zone has no cell of that value. Cell counts, not areas:
+        /// multiply by the cell area for surfaces. The input's NaN/nodata
+        /// cells are skipped. Refuses inputs with more than 65536 distinct
+        /// values (likely a continuous raster)
+        #[arg(long)]
+        histogram: bool,
     },
     /// Zonal statistics as raster (each cell = zone statistic)
     ///

@@ -78,7 +78,14 @@ fn parse_geojson_crs(root: &Value) -> Option<CRS> {
                 .and_then(|n| n.as_str());
             match name {
                 Some(n) if n.contains("CRS84") => Some(CRS::wgs84()),
-                Some(n) => parse_epsg_from_crs_name(n).map(CRS::from_epsg),
+                // A PROJ string, e.g. the MODIS sinusoidal grid that has
+                // no EPSG code: "+proj=sinu +lon_0=0 ... +R=6371007.181".
+                Some(n) if n.trim_start().starts_with("+proj=") => Some(CRS::from_proj(n.trim())),
+                // EPSG:32767 is GeoTIFF's "user-defined" marker, not a CRS:
+                // unknown, so it is not compared against the raster's.
+                Some(n) => parse_epsg_from_crs_name(n)
+                    .filter(|&c| c != crate::crs::geokeys::USER_DEFINED)
+                    .map(CRS::from_epsg),
                 None => None,
             }
         }
@@ -373,6 +380,26 @@ mod tests {
         }"#;
         let fc = parse_geojson(json).unwrap();
         assert!(fc.crs().is_none());
+    }
+
+    #[test]
+    fn test_crs_user_defined_and_proj_string() {
+        let doc = |name: &str| {
+            format!(
+                r#"{{"type": "FeatureCollection",
+                    "crs": {{"type": "name", "properties": {{"name": "{name}"}}}},
+                    "features": []}}"#
+            )
+        };
+        // EPSG:32767 ("user-defined") is no CRS: unknown, not compared.
+        assert!(parse_geojson(&doc("EPSG:32767")).unwrap().crs().is_none());
+        // A PROJ string matches a MODIS raster read from its GeoKeys.
+        let fc = parse_geojson(&doc(
+            "+proj=sinu +lon_0=0 +x_0=0 +y_0=0 +R=6371007.181 +units=m +no_defs",
+        ))
+        .unwrap();
+        let modis = CRS::from_proj(crate::crs::Sinusoidal::MODIS.to_proj_string());
+        assert!(fc.crs().unwrap().is_equivalent(&modis));
     }
 
     #[test]

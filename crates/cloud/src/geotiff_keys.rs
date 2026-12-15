@@ -120,61 +120,30 @@ fn extract_geotransform(
     GeoTransform::default()
 }
 
-/// Extract CRS from GeoKeyDirectory (34735).
+/// Extract the CRS from GeoKeyDirectory (34735) and GeoDoubleParams
+/// (34736): an EPSG code, or a user-defined sinusoidal CRS (the MODIS
+/// grid). See [`surtgis_core::crs::geokeys::crs_from_geokeys`].
 fn extract_crs(
     byte_order: TiffByteOrder,
     entries: &[RawTagEntry],
     resolved: &[(u16, Vec<u8>)],
 ) -> Option<CRS> {
     let entry = entries.iter().find(|e| e.tag == tags::GEO_KEY_DIRECTORY)?;
-    let data = if entry.inline {
+    if entry.inline {
         return None; // GeoKeyDirectory is always external
-    } else {
-        resolved
-            .iter()
-            .find(|(tag, _)| *tag == tags::GEO_KEY_DIRECTORY)?
-            .1
-            .as_slice()
-    };
-
-    // GeoKeyDirectory: [version, revision, minor, count, key1_id, key1_loc, key1_count, key1_value, ...]
-    if data.len() < 8 {
-        return None;
     }
-
-    let count = ifd::read_offset_values_u64(byte_order, entry, data);
-    if count.len() < 4 {
-        return None;
-    }
-
-    let num_keys = count[3] as usize;
-
-    // Parse key entries looking for ProjectedCSTypeGeoKey (3072) or
-    // GeographicTypeGeoKey (2048)
-    for i in 0..num_keys {
-        let base = 4 + i * 4;
-        if base + 4 > count.len() {
-            break;
-        }
-        let key_id = count[base] as u16;
-        let _tiff_tag_location = count[base + 1] as u16;
-        let _key_count = count[base + 2];
-        let value_or_index = count[base + 3] as u32;
-
-        match key_id {
-            // ProjectedCSTypeGeoKey
-            3072 if value_or_index > 0 => {
-                return Some(CRS::from_epsg(value_or_index));
-            }
-            // GeographicTypeGeoKey
-            2048 if value_or_index > 0 => {
-                return Some(CRS::from_epsg(value_or_index));
-            }
-            _ => {}
-        }
-    }
-
-    None
+    let data = resolved
+        .iter()
+        .find(|(tag, _)| *tag == tags::GEO_KEY_DIRECTORY)?
+        .1
+        .as_slice();
+    let dir: Vec<u32> = ifd::read_offset_values_u64(byte_order, entry, data)
+        .into_iter()
+        .map(|k| k as u32)
+        .collect();
+    let doubles = find_resolved_f64(byte_order, entries, resolved, tags::GEO_DOUBLE_PARAMS)
+        .unwrap_or_default();
+    surtgis_core::crs::geokeys::crs_from_geokeys(&dir, &doubles)
 }
 
 /// Extract nodata from GDAL_NODATA tag (42113) — ASCII string.
@@ -272,5 +241,46 @@ mod tests {
         assert_eq!(meta.geo_transform.origin_y, 200.0);
         assert_eq!(meta.geo_transform.pixel_width, 10.0);
         assert_eq!(meta.geo_transform.pixel_height, -10.0);
+    }
+
+    /// GeoKeys of a real MODIS tile (MCD64A1 h12v12 on Planetary Computer)
+    /// as stored in the file: the directory (SHORT) and doubles (DOUBLE).
+    #[test]
+    fn modis_user_defined_crs_is_sinusoidal_not_epsg_32767() {
+        let bo = TiffByteOrder::LittleEndian;
+        let keys: [u16; 76] = [
+            1, 1, 0, 18, 1024, 0, 1, 1, 1025, 0, 1, 1, 1026, 34737, 8, 0, 2048, 0, 1, 32767, 2049,
+            34737, 153, 8, 2050, 0, 1, 32767, 2054, 0, 1, 9102, 2056, 0, 1, 32767, 2057, 34736, 1,
+            3, 2058, 34736, 1, 4, 2061, 34736, 1, 5, 3072, 0, 1, 32767, 3074, 0, 1, 32767, 3075, 0,
+            1, 24, 3076, 0, 1, 9001, 3082, 34736, 1, 1, 3083, 34736, 1, 2, 3088, 34736, 1, 0,
+        ];
+        let doubles = [0.0f64, 0.0, 0.0, 6371007.181, 6371007.181, 0.0];
+        let entry = |tag, type_id, count| RawTagEntry {
+            tag,
+            type_id,
+            count,
+            value_or_offset: 0,
+            value_bytes: [0u8; 8],
+            inline: false,
+        };
+        let entries = vec![
+            entry(tags::GEO_KEY_DIRECTORY, 3, keys.len() as u64),
+            entry(tags::GEO_DOUBLE_PARAMS, 12, doubles.len() as u64),
+        ];
+        let resolved = vec![
+            (
+                tags::GEO_KEY_DIRECTORY,
+                keys.iter().flat_map(|k| k.to_le_bytes()).collect(),
+            ),
+            (
+                tags::GEO_DOUBLE_PARAMS,
+                doubles.iter().flat_map(|d| d.to_le_bytes()).collect(),
+            ),
+        ];
+        let crs = extract_geotiff_meta(bo, &entries, &resolved)
+            .crs
+            .expect("MODIS CRS");
+        assert_eq!(crs.epsg(), None, "was EPSG:32767 before the fix");
+        assert_eq!(crs.sinusoidal(), Some(surtgis_core::crs::Sinusoidal::MODIS));
     }
 }

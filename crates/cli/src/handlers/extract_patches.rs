@@ -34,14 +34,14 @@ use super::zarr_writer::{init_zarr_v2_array, write_chunk};
 /// coords in the raster's CRS before pixel-space math.
 #[cfg(feature = "projections")]
 fn reproject_pt(x: f64, y: f64, src_epsg: u32, dst_epsg: u32) -> Result<(f64, f64)> {
-    use proj4rs::Proj;
+    use surtgis_core::warp::proj_from_epsg;
     if src_epsg == dst_epsg {
         return Ok((x, y));
     }
-    let src = Proj::from_epsg_code(src_epsg as u16)
-        .map_err(|e| anyhow::anyhow!("Source CRS EPSG:{} not in proj4rs DB: {:?}", src_epsg, e))?;
-    let dst = Proj::from_epsg_code(dst_epsg as u16)
-        .map_err(|e| anyhow::anyhow!("Target CRS EPSG:{} not in proj4rs DB: {:?}", dst_epsg, e))?;
+    let src = proj_from_epsg(src_epsg)
+        .map_err(|e| anyhow::anyhow!("Source CRS EPSG:{} unusable: {}", src_epsg, e))?;
+    let dst = proj_from_epsg(dst_epsg)
+        .map_err(|e| anyhow::anyhow!("Target CRS EPSG:{} unusable: {}", dst_epsg, e))?;
     // proj4rs expects radians for geographic source CRS.
     let (in_x, in_y) = if src.is_latlong() {
         (x.to_radians(), y.to_radians())

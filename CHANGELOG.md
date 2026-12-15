@@ -8,6 +8,102 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Added
+
+- `statistics zonal --histogram`: per-zone class histogram of a categorical
+  raster (land cover, soil units, burn classes) in a single run. For each zone
+  it counts the cells of every distinct input value; JSON lists them per zone
+  as `{value, count}` pairs, and CSV gives one row per zone and one column per
+  value (0 where a zone has no cell of that value). Before, a class count per
+  zone took one `reclassify` plus one `zonal` run per class: 10 land-cover
+  classes over 2 years were 40 runs. NaN/nodata input cells, NaN zones and
+  zone 0 (unless `--include-zero`) are skipped, as in the summary mode, whose
+  output is unchanged. Inputs with more than 65,536 distinct values are
+  refused as not categorical. The library function is
+  `surtgis_algorithms::statistics::zonal_histogram`.
+
+### Fixed
+
+- `stac fetch-mosaic`, `stac fetch` and the other STAC readers can now clip
+  MODIS tiles. MODIS land products (every `modis-*` collection on Planetary
+  Computer) use the MODIS sinusoidal grid, which has no EPSG code: the
+  GeoTIFF stores it as "user-defined" (code 32767) plus projection
+  parameters. SurtGIS took 32767 for an EPSG code, could not transform the
+  WGS84 `--bbox` into it ("unsupported target CRS EPSG:32767"), and every
+  tile failed with "bbox does not intersect raster extent". The GeoTIFF
+  readers now decode the user-defined sinusoidal CRS (`+proj=sinu +lon_0=0
+  +x_0=0 +y_0=0 +R=6371007.181 +units=m +no_defs`) and the bbox is projected
+  into it. The issue's command (Chile, `modis-64A1-061`, February 2025,
+  `--bbox=-76,-56,-66,-17`) now mosaics 11 of 11 tiles into an 8,586 x 9,361
+  grid in 15 s (1.6 GB RAM); a 1 x 1 degree box in central Chile is
+  pixel-identical to GDAL's window of the same tile. The writers store the
+  sinusoidal CRS with the same GeoKeys GDAL writes, so GDAL and QGIS read the
+  output as sinusoidal (before, it carried a bare, meaningless 32767). Any
+  other user-defined CRS now reads as unknown instead of "EPSG:32767". A
+  GeoTIFF naming both a projected and a geographic EPSG code now reads as the
+  projected one.
+- GeoJSON `crs` member: a PROJ string (`"name": "+proj=sinu ..."`) is
+  accepted, so a vector in MODIS sinusoidal coordinates matches a MODIS
+  raster in `rasterize`. `"EPSG:32767"` is read as an unknown CRS, which is
+  not compared, so GeoJSON files written for the old behaviour still
+  rasterize against MODIS tiles.
+- `rasterize --help` now states the CRS rule that 1.10 started enforcing,
+  which users only discovered from the error message: the vector must be in
+  the reference raster's CRS (nothing is reprojected), and the command fails
+  when both CRSs are known and differ. It explains that a GeoJSON without a
+  `crs` member is WGS84 lon/lat (RFC 7946), so a GeoJSON in projected
+  coordinates must declare the legacy member, `"crs": {"type": "name",
+  "properties": {"name": "EPSG:32719"}}`; that a CRS without an EPSG code
+  (MODIS sinusoidal) can be given as a PROJ string, which is checked, or as
+  `EPSG:32767` (user-defined), which skips the check; and where .shp and
+  .gpkg take their CRS from. A smoke test runs each of the 7 documented
+  cases against the binary so the help and the behaviour cannot drift apart.
+- `statistics zonal` and `statistics zonal-raster` treated the NaN cells of a
+  floating-point zone raster (for example a Float32 country mask written by
+  GDAL or rasterio) as a zone. `zonal` reported them as an extra entry with
+  `zone_id` -2147483648 and counted their values in it; `zonal-raster` gave
+  those cells that fake zone's statistic. On a 4 x 4 test grid with 4 NaN
+  zone cells, the output had 4 zones instead of 3. NaN zone cells, cells equal
+  to the zone raster's nodata value and zone values outside the 32-bit integer
+  range now belong to no zone: they are skipped, as the help text already
+  said, and `zonal-raster` writes NaN there. Integer zone rasters are
+  unaffected.
+- `reproject` (and every other command that reprojects: STAC bbox
+  reprojection, `extract-patches`, fluvial and STAC GeoJSON output) failed on
+  EPSG:6933, WGS 84 / NSIDC EASE-Grid 2.0 Global, with `proj4rs failed to
+  load EPSG:6933: ProjectionNotFound`, so there was no global equal-area CRS
+  for area statistics. The definition was there; the cylindrical equal-area
+  projection (`+proj=cea`) was not compiled in. It now is, which also enables
+  EPSG:3410 (EASE-Grid 1.0 Global). Lon 10°, lat 45° maps to
+  (964 862.80 m, 5 180 102.33 m), equal to the closed form and to pyproj
+  within 1 mm. A 200 x 780 cell 0.05° grid over Chile (lon -76 to -66,
+  lat -56 to -17) reprojects in 0.01 s onto the same 200 x 817 cells as
+  `gdalwarp -r near`, with 0 cells different, and its area comes out
+  3,802,973 km², 0.02 % above the exact ellipsoidal area of that box.
+- `reproject --to EPSG:3973` (EASE-Grid 2.0 North) and EPSG:3974 (South)
+  wrote silently wrong rasters: these codes are defined on a `+R_A` authalic
+  sphere, and proj4rs 0.1.10 builds that sphere with a radius of about 1 m
+  instead of 6,371 km. A grid at lon 10°, lat 70° got its origin at
+  (0.06 m, -0.33 m) instead of (384 219 m, -2 179 013 m). These codes, and
+  EPSG:3975 and 9311 (same definition style), are now refused with a message
+  pointing to the ellipsoidal equivalents EPSG:6931, 6932 and 6933. EPSG
+  codes above 65,535 are now refused instead of being truncated onto an
+  unrelated code.
+- `clip --polygon` was very slow with complex multipolygons: it tested every
+  cell of the polygons' bounding box against every polygon, so a country
+  outline with thousands of island rings (Natural Earth 1:10m Chile on a
+  3,600 x 14,041 grid) did not finish in 10 minutes, while `rasterize` took
+  0.8 s on the same inputs. The mask is now built with the same scanline fill
+  `rasterize` uses. On a synthetic Chile-like multipolygon (3,002 rings,
+  95,009 vertices) over a 2,000 x 6,000 grid, `clip` went from more than
+  300 s (stopped) to 0.8 s; with 302 rings it went from 240 s to 0.5 s and
+  wrote the same raster, cell for cell. Cells are still kept when their
+  centre is inside a polygon, so results only change for a cell centre lying
+  exactly on a polygon edge: the left and bottom edges now keep it, as
+  `rasterize` (and GDAL) already did. `clip` and `rasterize` now produce the
+  same mask. Rotated grids keep the per-cell test. The crop to the polygons'
+  extent is unchanged.
+
 ## [1.10.8] - 2026-12-10
 
 The adaptive MFD implements MFD-md of Qin et al. (2007) and reproduces the

@@ -1397,3 +1397,327 @@ fn tpi_streams_a_tiled_geotiff() {
     }
     assert!(valid > 500, "{valid} valid cells");
 }
+
+/// Zone rasters stored as Float32 mark "no zone" with NaN (e.g. a
+/// country mask rasterized in GDAL). Those cells must not form a zone
+/// (they used to come out as `zone_id` -2147483648) and their values must
+/// not be counted anywhere, in `zonal` (JSON and CSV) and `zonal-raster`.
+#[test]
+fn zonal_skips_nan_zone_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let nan = f32::NAN;
+    #[rustfmt::skip]
+    let zones_v = vec![
+        1.0, 1.0, 2.0, 2.0,
+        1.0, nan, 2.0, 2.0,
+        nan, nan, 3.0, 3.0,
+        nan, 1.0, 3.0, 3.0,
+    ];
+    #[rustfmt::skip]
+    let values_v = vec![
+        1.0, 2.0, 3.0, 4.0,
+        5.0, 1000.0, 7.0, 8.0,
+        1000.0, 1000.0, 11.0, 12.0,
+        1000.0, 16.0, 15.0, 14.0,
+    ];
+    let t = GeoTransform::new(0.0, 4.0, 1.0, -1.0);
+    let values_path = dir.path().join("values.tif");
+    let mut values = Raster::from_vec(values_v, 4, 4).unwrap();
+    values.set_transform(t);
+    surtgis_core::io::write_geotiff::<f32, _>(&values, &values_path, None).unwrap();
+
+    // Without and with a declared NaN nodata: both must behave the same.
+    for (name, nodata) in [("plain", None), ("nd", Some(f32::NAN))] {
+        let zones_path = dir.path().join(format!("zones_{name}.tif"));
+        let mut zones = Raster::from_vec(zones_v.clone(), 4, 4).unwrap();
+        zones.set_transform(t);
+        zones.set_nodata(nodata);
+        surtgis_core::io::write_geotiff::<f32, _>(&zones, &zones_path, None).unwrap();
+
+        let json_path = dir.path().join(format!("{name}.json"));
+        surtgis_cmd()
+            .args(["statistics", "zonal", "--zones"])
+            .arg(&zones_path)
+            .arg(&values_path)
+            .arg(&json_path)
+            .assert()
+            .success();
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
+        let stats = doc["statistics"].as_array().unwrap();
+        let ids: Vec<i64> = stats
+            .iter()
+            .map(|z| z["zone_id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids, vec![1, 2, 3], "{name}: zones reported");
+        let counts: Vec<u64> = stats.iter().map(|z| z["count"].as_u64().unwrap()).collect();
+        assert_eq!(counts, vec![4, 4, 4], "{name}: NaN-zone cells counted");
+        let total: f64 = stats.iter().map(|z| z["sum"].as_f64().unwrap()).sum();
+        assert_eq!(total, 24.0 + 22.0 + 52.0, "{name}: NaN-zone values summed");
+
+        let csv_path = dir.path().join(format!("{name}.csv"));
+        surtgis_cmd()
+            .args(["statistics", "zonal", "--zones"])
+            .arg(&zones_path)
+            .arg(&values_path)
+            .arg(&csv_path)
+            .assert()
+            .success();
+        let csv = std::fs::read_to_string(&csv_path).unwrap();
+        assert!(!csv.contains("-2147483648"), "{name}: {csv}");
+        assert_eq!(csv.lines().count(), 4, "{name}: header + 3 zones\n{csv}");
+
+        let raster_path = dir.path().join(format!("{name}_count.tif"));
+        surtgis_cmd()
+            .args(["statistics", "zonal-raster", "--stat", "count", "--zones"])
+            .arg(&zones_path)
+            .arg(&values_path)
+            .arg(&raster_path)
+            .assert()
+            .success();
+        let out: Raster<f64> = surtgis_core::io::read_geotiff(&raster_path, None).unwrap();
+        for (i, z) in zones_v.iter().enumerate() {
+            let v = out.get(i / 4, i % 4).unwrap();
+            if z.is_nan() {
+                assert!(v.is_nan(), "{name}: no-zone cell {i} got {v}");
+            } else {
+                assert_eq!(v, 4.0, "{name}: cell {i}");
+            }
+        }
+    }
+}
+
+/// `statistics zonal --histogram` counts the cells of each input class per
+/// zone in one run (JSON and wide CSV), skipping NaN values, NaN zones and
+/// background zone 0, and leaves the default output untouched.
+#[test]
+fn zonal_histogram_counts_classes_per_zone() {
+    let dir = tempfile::tempdir().unwrap();
+    let nan = f32::NAN;
+    #[rustfmt::skip]
+    let zones_v = vec![
+        1.0, 1.0, 2.0, 2.0,
+        1.0, nan, 2.0, 2.0,
+        0.0, 0.0, 3.0, 3.0,
+        nan, 1.0, 3.0, 3.0,
+    ];
+    #[rustfmt::skip]
+    let classes_v = vec![
+        10.0, 10.0, 20.0, 30.0,
+        20.0, 10.0, 20.0, nan,
+        10.0, 10.0, 30.0, 30.0,
+        10.0, 10.0, 30.0, 30.0,
+    ];
+    let t = GeoTransform::new(0.0, 4.0, 1.0, -1.0);
+    let classes_path = dir.path().join("lc.tif");
+    let mut classes = Raster::from_vec(classes_v, 4, 4).unwrap();
+    classes.set_transform(t);
+    surtgis_core::io::write_geotiff::<f32, _>(&classes, &classes_path, None).unwrap();
+    let zones_path = dir.path().join("zones.tif");
+    let mut zones = Raster::from_vec(zones_v, 4, 4).unwrap();
+    zones.set_transform(t);
+    surtgis_core::io::write_geotiff::<f32, _>(&zones, &zones_path, None).unwrap();
+
+    let json_path = dir.path().join("h.json");
+    surtgis_cmd()
+        .args(["statistics", "zonal", "--histogram", "--zones"])
+        .arg(&zones_path)
+        .arg(&classes_path)
+        .arg(&json_path)
+        .assert()
+        .success();
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&json_path).unwrap()).unwrap();
+    assert_eq!(doc["mode"], "histogram");
+    assert_eq!(doc["values"], serde_json::json!([10, 20, 30]));
+    assert_eq!(
+        doc["histogram"],
+        serde_json::json!([
+            {"zone_id": 1, "count": 4, "classes": [
+                {"value": 10, "count": 3}, {"value": 20, "count": 1}]},
+            {"zone_id": 2, "count": 3, "classes": [
+                {"value": 20, "count": 2}, {"value": 30, "count": 1}]},
+            {"zone_id": 3, "count": 4, "classes": [{"value": 30, "count": 4}]},
+        ])
+    );
+
+    let csv_path = dir.path().join("h.csv");
+    surtgis_cmd()
+        .args(["statistics", "zonal", "--histogram", "--zones"])
+        .arg(&zones_path)
+        .arg(&classes_path)
+        .arg(&csv_path)
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(&csv_path).unwrap(),
+        "zone_id,count,10,20,30\n1,4,3,1,0\n2,3,0,2,1\n3,4,0,0,4\n"
+    );
+
+    // --include-zero adds zone 0 (two cells of class 10).
+    let csv0 = dir.path().join("h0.csv");
+    surtgis_cmd()
+        .args([
+            "statistics",
+            "zonal",
+            "--histogram",
+            "--include-zero",
+            "--zones",
+        ])
+        .arg(&zones_path)
+        .arg(&classes_path)
+        .arg(&csv0)
+        .assert()
+        .success();
+    let text = std::fs::read_to_string(&csv0).unwrap();
+    assert_eq!(text.lines().nth(1), Some("0,2,2,0,0"), "{text}");
+
+    // Without the flag the summary output is unchanged.
+    let plain = dir.path().join("plain.json");
+    surtgis_cmd()
+        .args(["statistics", "zonal", "--zones"])
+        .arg(&zones_path)
+        .arg(&classes_path)
+        .arg(&plain)
+        .assert()
+        .success();
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&plain).unwrap()).unwrap();
+    assert!(doc.get("mode").is_none());
+    assert_eq!(doc["statistics"][0]["mean"], 12.5);
+}
+
+/// Field report (Chile metrics from Planetary Computer): since 1.10
+/// `rasterize` refuses a vector whose CRS differs from the raster's, and a
+/// GeoJSON in projected coordinates only passes if it declares the legacy
+/// `crs` member. The help now says so; this pins every case the help
+/// documents to the behaviour, so the two cannot drift apart.
+#[test]
+fn rasterize_help_documents_the_crs_rule_it_enforces() {
+    let help = surtgis_cmd()
+        .args(["rasterize", "--help"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let help = String::from_utf8(help).unwrap();
+    for needle in [
+        "must be in the reference raster's CRS",
+        "RFC 7946",
+        "\"crs\": {\"type\": \"name\", \"properties\": {\"name\":",
+        "urn:ogc:def:crs:EPSG::32719",
+        "+proj=sinu",
+        "EPSG:32767",
+        ".prj",
+    ] {
+        assert!(help.contains(needle), "rasterize --help lacks {needle:?}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let geojson = |name: &str, crs_name: Option<&str>, x0: f64, y0: f64| {
+        let crs = crs_name.map_or(String::new(), |n| {
+            format!(r#""crs": {{"type": "name", "properties": {{"name": "{n}"}}}},"#)
+        });
+        let (x1, y1) = (x0 + 600.0, y0 - 600.0);
+        let path = dir.path().join(name);
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"type": "FeatureCollection", {crs} "features": [{{"type": "Feature",
+                "properties": {{}}, "geometry": {{"type": "Polygon", "coordinates":
+                [[[{x0}, {y0}], [{x1}, {y0}], [{x1}, {y1}], [{x0}, {y1}], [{x0}, {y0}]]]}}}}]}}"#
+            ),
+        )
+        .unwrap();
+        path
+    };
+    let run = |reference: &Path, vector: &Path, out: &str| {
+        surtgis_cmd()
+            .arg("rasterize")
+            .arg("--reference")
+            .arg(reference)
+            .arg(vector)
+            .arg(dir.path().join(out))
+            .assert()
+    };
+    let covered = |out: &str| {
+        let r: Raster<f64> = surtgis_core::io::read_geotiff(&dir.path().join(out), None).unwrap();
+        r.data().iter().filter(|v| v.is_finite()).count()
+    };
+
+    // UTM 19S reference, 100 m cells; the polygon covers 6 x 6 of them.
+    let utm = dir.path().join("utm.tif");
+    let (ux, uy) = (398_100.0, 7_235_900.0);
+    write_raster(
+        &utm,
+        20,
+        20,
+        GeoTransform::new(ux, uy, 100.0, -100.0),
+        32719,
+        |_, _| 0.0,
+    );
+
+    // No "crs" member: WGS84 by RFC 7946, so UTM coordinates are refused.
+    run(
+        &utm,
+        &geojson("none.geojson", None, ux + 200.0, uy - 200.0),
+        "a.tif",
+    )
+    .failure()
+    .stderr(predicate::str::contains("does not match raster CRS"));
+    // Declared EPSG code, in both documented spellings.
+    for (i, name) in ["EPSG:32719", "urn:ogc:def:crs:EPSG::32719"]
+        .iter()
+        .enumerate()
+    {
+        let out = format!("epsg{i}.tif");
+        let v = geojson(
+            &format!("epsg{i}.geojson"),
+            Some(name),
+            ux + 200.0,
+            uy - 200.0,
+        );
+        run(&utm, &v, &out).success();
+        assert_eq!(covered(&out), 36, "{name}");
+    }
+    // A different declared EPSG code is refused.
+    run(
+        &utm,
+        &geojson("other.geojson", Some("EPSG:32718"), ux + 200.0, uy - 200.0),
+        "b.tif",
+    )
+    .failure()
+    .stderr(predicate::str::contains("does not match raster CRS"));
+    // "EPSG:32767" (user-defined) is unknown: not checked.
+    run(
+        &utm,
+        &geojson("ud.geojson", Some("EPSG:32767"), ux + 200.0, uy - 200.0),
+        "ud.tif",
+    )
+    .success();
+    assert_eq!(covered("ud.tif"), 36);
+
+    // MODIS sinusoidal reference (no EPSG code): a PROJ string matches it.
+    let sinu = "+proj=sinu +lon_0=0 +x_0=0 +y_0=0 +R=6371007.181 +units=m +no_defs";
+    let (sx, sy) = (-7_000_000.0, -3_000_000.0);
+    let mut s: Raster<f64> = Raster::new(20, 20);
+    s.set_transform(GeoTransform::new(sx, sy, 100.0, -100.0));
+    s.set_crs(Some(surtgis_core::CRS::from_proj(sinu)));
+    let modis = dir.path().join("modis.tif");
+    surtgis_core::io::write_geotiff(&s, &modis, None).unwrap();
+    run(
+        &modis,
+        &geojson("sinu_none.geojson", None, sx + 200.0, sy - 200.0),
+        "c.tif",
+    )
+    .failure()
+    .stderr(predicate::str::contains("does not match raster CRS"));
+    run(
+        &modis,
+        &geojson("sinu.geojson", Some(sinu), sx + 200.0, sy - 200.0),
+        "sinu.tif",
+    )
+    .success();
+    assert_eq!(covered("sinu.tif"), 36);
+}
