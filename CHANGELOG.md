@@ -8,6 +8,11 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+## [1.10.9] - 2026-12-15
+
+Fixes from country-scale zonal work over Chile: MODIS sinusoidal tiles,
+EPSG:6933, fast `clip --polygon`, NaN zones, and a per-zone class histogram.
+
 ### Added
 
 - `statistics zonal --histogram`: per-zone class histogram of a categorical
