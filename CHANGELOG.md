@@ -10,6 +10,30 @@ breaking changes only ship in a major version and are called out under a
 
 ### Fixed
 
+- `hydrology::breach_depressions` (CLI `hydrology breach`, Python
+  `breach_depressions`, GUI "Breach depressions") did not breach a depression
+  whose least-cost outlet was the raster border at a higher elevation than
+  the pit, which is the usual case for a closed depression. The channel was
+  interpolated from the pit up towards the border elevation, so it rose
+  away from the pit: the pit kept no lower neighbour, and the border cell
+  was cut down part of the way for no hydrological reason. With the CLI
+  default (`--fill-remaining` off) the DEM was modified but the pit was not
+  drained. With the library, Python and GUI default (`fill_remaining` on)
+  the final Priority-Flood then filled the depression up to the lowered
+  border cell, so the result was a fill, not a breach. The channel to a
+  border outlet now descends strictly from the pit to the edge (Lindsay,
+  2016): every channel cell, border cell included, is set just below the
+  pit, 1e-5 lower per cell. Channels towards an interior cell lower than the
+  pit are unchanged. **Values change** for every depression breached to the
+  border: channel cells drop below the pit elevation and the depression is
+  no longer filled. Evidence: on the module's 7x7 test DEM (pit 3, rims 7
+  and 8, border 9) the old code set the channel to 4.5, 6.0 and 7.5 and,
+  with defaults, raised the pit to 7.50003; now the pit stays at 3 and
+  drains to the edge through three cells below 3. New tests check the
+  descending path with and without `fill_remaining`, the unchanged ramp
+  towards a lower interior cell, and that a pit next to a lower border cell
+  is left untouched.
+
 - `hydrology::isobasins` (GUI tool "Isobasins") did not produce
   approximately equal-area sub-basins. Pour points were taken only where the
   accumulation was an exact multiple of the target and were processed in
