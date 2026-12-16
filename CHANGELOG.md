@@ -10,6 +10,27 @@ breaking changes only ship in a major version and are called out under a
 
 ### Fixed
 
+- `terrain::curvature` and `CurvatureStreaming` (CLI `terrain curvature`)
+  used a single cell size, the pixel width in CRS units, for both axes. On
+  a DEM in a geographic CRS (EPSG:4326, e.g. Copernicus GLO-30) that size is
+  in degrees, so first derivatives came out ~1e5 times too large and second
+  derivatives ~1e10 times too large, with no warning, although the
+  `z_factor` documentation said geographic rasters got automatic metric cell
+  sizes. No `z_factor` can compensate, because p, q scale with 1/cell and
+  r, s, t with 1/cell². Curvature now uses the same per-row metric `(dx, dy)`
+  as slope/aspect/hillshade on geographic CRSs, in both the batch and the
+  streaming path, and on projected grids divides x derivatives by the pixel
+  width, y derivatives by the pixel height and the twist term by dx·dy.
+  **Values change** for geographic DEMs (from nonsense to metric 1/m) and
+  for rectangular cells; square projected grids give bit-identical output.
+  A DEM with no CRS whose transform looks like degrees now gets the same
+  stderr warning slope prints. Evidence: new tests in `terrain::curvature`
+  (a bowl at 45°S gave -2,000,000 1/m and now gives -2.4e-4 1/m, matching
+  `-(1/dx² + 1/dy²)` to 1e-9; dx = 10, dy = 20 m gave -0.02 instead of
+  -0.0125; a saddle checks the dx·dy twist term) for both Evans-Young and
+  Zevenbergen-Thorne, and a streaming-vs-batch test on an EPSG:4326 DEM in
+  `tests/streaming_geographic_reg1.rs`.
+
 - `imagery::mad` and `imagery::ir_mad` (CLI `imagery ir-mad`) projected the
   MAD variates from the raw band values instead of the mean-centred ones
   (Nielsen et al. 1998; Nielsen 2007). The means were used only to build the
