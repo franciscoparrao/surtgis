@@ -10,6 +10,24 @@ breaking changes only ship in a major version and are called out under a
 
 ### Fixed
 
+- `terrain::viewshed_pderl` (CLI `terrain viewshed-pderl`) documented
+  `max_radius = 0` as "unlimited", but replaced it with `max(rows, cols)`
+  cells and analysed only cells within that Euclidean distance. With the
+  observer near an edge or a corner, the farthest cells lie beyond that
+  distance; they were never evaluated and came back as 0 (not visible), with
+  no NoData marker. The CLI always passes `max_radius = 0`, so every CLI run
+  with an off-centre observer was affected. `max_radius = 0` now analyses the
+  whole grid; a positive radius still clips by Euclidean distance as before.
+  **Values change** for cells farther than `max(rows, cols)` cells from the
+  observer (previously always 0). Observers whose farthest cell is within
+  that distance, such as a centred observer on a square DEM, are unchanged.
+  The module citation is also corrected to Wu, C. et al. (2021), *Earth
+  Science Informatics* 14:619-632. Evidence: new unit tests in
+  `terrain/pderl_viewshed.rs` — on a flat 30x30 DEM with the observer at
+  (0, 0), 166 cells were reported hidden (cell (29, 29) among them) and now
+  none are; a 40x30 DEM with the observer at (0, 15) had cell (38, 0) hidden
+  and now has every cell visible.
+
 - `terrain::positive_openness` / `terrain::negative_openness` (CLI
   `terrain openness-positive` / `openness-negative`, Python
   `openness_positive` / `openness_negative`, WASM, GUI, `pipeline` features
