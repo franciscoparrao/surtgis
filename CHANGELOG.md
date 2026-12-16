@@ -10,6 +10,24 @@ breaking changes only ship in a major version and are called out under a
 
 ### Fixed
 
+- `hydrology::sediment_connectivity` (CLI `hydrology sediment-connectivity`)
+  took the upslope contributing area A of Borselli et al. (2008) as
+  `flow_acc × cell²`, but SurtGIS's `flow_accumulation` counts only the cells
+  upstream of a cell (0 at a headwater). Every headwater cell that was not a
+  channel therefore got D_up = 0, IC = log10(0) = -inf, which the output clamp
+  turned silently into **-10**; every other cell's area was one cell short.
+  A now includes the cell itself, `(flow_acc + 1) × cell²`, the same
+  convention as TWI, SPI and chi. **Values change**: headwater cells get a
+  finite IC instead of -10 (on a 10 m, 10° hillslope four cells above the
+  channel: -2.12 instead of -10), and cells with small accumulation rise by
+  up to log10(2)/2 ≈ 0.15 (acc = 1); the shift fades as accumulation grows.
+  Stream cells and the stream threshold are unchanged. The `--flow-acc` help
+  and the API docs now state the convention: pass an upstream-only count, not
+  an accumulation that already includes the cell. Evidence: new unit tests
+  build the flow accumulation with `flow_accumulation` and match a hand
+  computation of Borselli's IC to 1e-9 on every hillslope cell (they gave -10
+  at the headwater before the fix).
+
 - `hydrology::flow_accumulation_tfga` (Python
   `flow_accumulation_tfga_compute`, GUI "Flow Accumulation (TFGA)") split each facet's flow between its two
   bounding neighbours the wrong way round: the neighbour farther from the

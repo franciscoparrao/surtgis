@@ -1539,7 +1539,9 @@ pub enum HydrologyCommands {
         /// Slope raster (radians)
         #[arg(long)]
         slope: PathBuf,
-        /// Flow accumulation raster
+        /// Flow accumulation raster: upstream cell count excluding the cell
+        /// itself, as written by `hydrology flow-accumulation` (0 at
+        /// headwaters). Contributing area = (flow_acc + 1) x cell area
         #[arg(long)]
         flow_acc: PathBuf,
         /// D8 flow direction raster
