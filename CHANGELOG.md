@@ -8,6 +8,29 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Fixed
+
+- `hydrology::isobasins` (GUI tool "Isobasins") did not produce
+  approximately equal-area sub-basins. Pour points were taken only where the
+  accumulation was an exact multiple of the target and were processed in
+  row-major order, so a downstream pour point scanned first swallowed every
+  basin upstream of it; cells below the last pour point, including the
+  outlet, were left as nodata (0). The result depended on how the raster was
+  oriented: a 1x20 channel with a 5-cell target gave basins of 6, 5 and 5
+  cells (plus 4 unassigned) flowing east, and a single 16-cell basin (plus 4
+  unassigned) when mirrored to flow west. It now sweeps the D8 network
+  downstream and cuts a basin when the unassigned upstream area reaches the
+  target, cutting a tributary at its mouth first when that is closer to the
+  target; basin sizes are below twice the target, every cell that drains is
+  assigned, and the area next to an outlet forms its own smaller basin.
+  **Values change**: basin IDs and boundaries differ for most inputs. The
+  `flow_acc` argument is now only a validity mask (non-finite cells are
+  excluded). Evidence: new tests check that the mirrored 1x20 channel gives
+  four 5-cell basins in both directions, that all eight rotations/mirrors of
+  a 9x9 grid give nine 9-cell basins (before: one 81-cell basin, since no
+  accumulation was an exact multiple of the target), and that a DEM run
+  through fill, flow direction and accumulation labels every valid cell.
+
 ## [1.10.9] - 2026-12-15
 
 Fixes from country-scale zonal work over Chile: MODIS sinusoidal tiles,
