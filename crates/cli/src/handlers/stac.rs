@@ -1454,6 +1454,84 @@ pub fn handle(action: StacCommands, compress: bool) -> Result<()> {
     Ok(())
 }
 
+/// Units in which [`fetch_stac_band_as`] returns a band.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BandUnits {
+    /// Values exactly as the COG serves them (integer DN for most optical
+    /// collections). Right for DEMs and other non-reflectance assets.
+    AsServed,
+    /// Surface reflectance on a 0-1 scale, per scene, before compositing
+    /// (see [`reflectance_transform`]). Required by indices whose formulas
+    /// carry additive constants (SAVI, EVI, EVI2, MSAVI).
+    Reflectance,
+}
+
+/// Linear map `reflectance = DN * scale + offset` for one STAC item's asset,
+/// or `None` when the item carries nothing to derive it from.
+///
+/// * Sentinel-2 L2A: `scale = 1e-4` and the `BOA_ADD_OFFSET` of the item's
+///   processing baseline ([`surtgis_cloud::composite::s2_boa_offset_dn`]: -1000
+///   DN for baseline >= 04.00 unless the catalog already applied it, 0
+///   otherwise), i.e. `reflectance = (DN + offset) / 10000`. The asset's
+///   `raster:bands` are not used here: the catalogs disagree on whether
+///   their stated offset is already baked into the COG, and the baseline
+///   rule is the one the `stac composite` harmonisation uses.
+/// * Any other collection: `scale`/`offset` of the asset's first
+///   `raster:bands` entry (STAC raster extension), e.g. Landsat Collection 2
+///   Level-2 surface reflectance `2.75e-5` / `-0.2`. A missing `scale`
+///   defaults to 1 and a missing `offset` to 0, but at least one must exist.
+pub fn reflectance_transform(
+    item: &surtgis_cloud::StacItem,
+    asset: &surtgis_cloud::stac_models::StacAsset,
+    collection: &str,
+) -> Option<(f64, f64)> {
+    let coll = item
+        .collection
+        .as_deref()
+        .unwrap_or(collection)
+        .to_ascii_lowercase();
+    if (coll.contains("sentinel-2") || coll.contains("sentinel2")) && coll.contains("l2a") {
+        let offset_dn = surtgis_cloud::composite::s2_boa_offset_dn(item, collection);
+        return Some((1e-4, offset_dn * 1e-4));
+    }
+    let rb = asset.extra.get("raster:bands")?.as_array()?.first()?;
+    let scale = rb.get("scale").and_then(|v| v.as_f64());
+    let offset = rb.get("offset").and_then(|v| v.as_f64());
+    if scale.is_none() && offset.is_none() {
+        return None;
+    }
+    Some((scale.unwrap_or(1.0), offset.unwrap_or(0.0)))
+}
+
+/// Apply `v * scale + offset` to every finite cell (nodata is NaN here).
+pub fn apply_linear_transform(r: &mut surtgis_core::Raster<f64>, scale: f64, offset: f64) {
+    r.data_mut()
+        .mapv_inplace(|v| if v.is_finite() { v * scale + offset } else { v });
+}
+
+/// Fetch and composite a single band from ANY STAC collection, with values
+/// as served. See [`fetch_stac_band_as`].
+pub fn fetch_stac_band(
+    catalog: &str,
+    bbox: &str,
+    collection: &str,
+    asset: &str,
+    datetime: &str,
+    max_scenes: usize,
+    align_to: Option<&surtgis_core::Raster<f64>>,
+) -> Result<surtgis_core::Raster<f64>> {
+    fetch_stac_band_as(
+        catalog,
+        bbox,
+        collection,
+        asset,
+        datetime,
+        max_scenes,
+        align_to,
+        BandUnits::AsServed,
+    )
+}
+
 /// Fetch and composite a single band from ANY STAC collection.
 ///
 /// Features:
@@ -1464,7 +1542,12 @@ pub fn handle(action: StacCommands, compress: bool) -> Result<()> {
 /// - **Multi-scene compositing**: Median stack across scenes
 /// - **Grid alignment**: Optional resampling to reference DEM
 /// - **No disk writes**: Returns raster in memory
-pub fn fetch_stac_band(
+/// - **Units**: with [`BandUnits::Reflectance`] each scene is converted to
+///   reflectance before the median; scenes without a known conversion are
+///   dropped when others have one, or the band is returned as served with a
+///   warning when none has.
+#[allow(clippy::too_many_arguments)]
+pub fn fetch_stac_band_as(
     catalog: &str,
     bbox: &str,
     collection: &str,
@@ -1472,6 +1555,7 @@ pub fn fetch_stac_band(
     datetime: &str,
     max_scenes: usize,
     align_to: Option<&surtgis_core::Raster<f64>>,
+    units: BandUnits,
 ) -> Result<surtgis_core::Raster<f64>> {
     use surtgis_core::mosaic;
 
@@ -1564,6 +1648,8 @@ pub fn fetch_stac_band(
 
     // Download and composite scenes
     let mut rasters: Vec<surtgis_core::Raster<f64>> = Vec::new();
+    // Per scene: whether it was converted to reflectance.
+    let mut converted: Vec<bool> = Vec::new();
     let mut successful = 0;
 
     for (i, item) in items.iter().take(max_scenes).enumerate() {
@@ -1577,6 +1663,13 @@ pub fn fetch_stac_band(
             cloud as u32,
             date
         ));
+
+        // Reflectance conversion of this scene, if requested and known.
+        let to_refl = match units {
+            BandUnits::AsServed => None,
+            BandUnits::Reflectance => resolve_asset_key(item, &band_info.asset_key)
+                .and_then(|(_, a)| reflectance_transform(item, a, collection)),
+        };
 
         // Resolve data asset
         let data_asset = resolve_asset_key(item, &band_info.asset_key).and_then(|(_, a)| {
@@ -1640,6 +1733,9 @@ pub fn fetch_stac_band(
 
         let (rrows, rcols) = raster.shape();
         pb.println(format!("  → Read {} × {} pixels", rcols, rrows));
+        if let Some((scale, offset)) = to_refl {
+            apply_linear_transform(&mut raster, scale, offset);
+        }
 
         // Apply cloud masking using auto-detected strategy
         if let Some(mask_href) = &mask_href {
@@ -1658,6 +1754,7 @@ pub fn fetch_stac_band(
                     // Mask is optional, continue without masking
                     pb.finish_and_clear();
                     rasters.push(raster);
+                    converted.push(to_refl.is_some());
                     successful += 1;
                     continue;
                 }
@@ -1684,6 +1781,7 @@ pub fn fetch_stac_band(
         pb.finish_and_clear();
         successful += 1;
         rasters.push(raster);
+        converted.push(to_refl.is_some());
 
         if rasters.len() >= max_scenes {
             break;
@@ -1700,6 +1798,33 @@ pub fn fetch_stac_band(
     }
 
     eprintln!("  ✅ Successfully loaded {} scenes", successful);
+
+    if units == BandUnits::Reflectance {
+        let n_conv = converted.iter().filter(|&&c| c).count();
+        if n_conv == 0 {
+            eprintln!(
+                "  ⚠️ {} {}: no reflectance scale/offset known for this collection \
+                 (no Sentinel-2 L2A rule, no raster:bands scale/offset); values \
+                 used as served",
+                collection, asset
+            );
+        } else if n_conv < rasters.len() {
+            eprintln!(
+                "  ⚠️ {} {}: dropping {} scene(s) without a reflectance scale/offset \
+                 so DN and reflectance are not mixed in the median",
+                collection,
+                asset,
+                rasters.len() - n_conv
+            );
+            rasters = rasters
+                .into_iter()
+                .zip(converted.iter())
+                .filter_map(|(r, &c)| c.then_some(r))
+                .collect();
+        } else {
+            eprintln!("  ✓ {} converted to surface reflectance (0-1)", asset);
+        }
+    }
 
     // Composite all scenes
     let pb = spinner(&format!(
@@ -2542,6 +2667,102 @@ fn partial_sidecar_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn refl_item(
+        collection: &str,
+        props: serde_json::Value,
+        asset: serde_json::Value,
+    ) -> surtgis_cloud::StacItem {
+        serde_json::from_value(serde_json::json!({
+            "type": "Feature",
+            "id": "x",
+            "collection": collection,
+            "properties": props,
+            "assets": { "b": asset }
+        }))
+        .unwrap()
+    }
+
+    /// Sentinel-2 L2A baseline >= 04.00 on Planetary Computer: offset not
+    /// applied in the COG, so reflectance = (DN - 1000) / 10000.
+    #[test]
+    fn reflectance_s2_l2a_new_baseline_removes_boa_offset() {
+        let item = refl_item(
+            "sentinel-2-l2a",
+            serde_json::json!({"datetime": "2024-04-17T14:37:49Z", "s2:processing_baseline": "05.10"}),
+            serde_json::json!({"href": "x.tif"}),
+        );
+        let (s, o) =
+            reflectance_transform(&item, item.asset("b").unwrap(), "sentinel-2-l2a").unwrap();
+        assert!((3000.0 * s + o - 0.2).abs() < 1e-12);
+    }
+
+    /// Old baseline, or offset already applied by the catalog (Earth
+    /// Search): plain DN / 10000, and a raster:bands offset is not added on top.
+    #[test]
+    fn reflectance_s2_l2a_old_baseline_or_offset_applied() {
+        let old = refl_item(
+            "sentinel-2-l2a",
+            serde_json::json!({"datetime": "2021-06-01T00:00:00Z", "s2:processing_baseline": "03.01"}),
+            serde_json::json!({"href": "x.tif"}),
+        );
+        let (s, o) =
+            reflectance_transform(&old, old.asset("b").unwrap(), "sentinel-2-l2a").unwrap();
+        assert!((3000.0 * s + o - 0.3).abs() < 1e-12);
+
+        let es = refl_item(
+            "sentinel-2-l2a",
+            serde_json::json!({"datetime": "2024-04-20T00:00:00Z", "s2:processing_baseline": "05.10",
+                               "earthsearch:boa_offset_applied": true}),
+            serde_json::json!({"href": "x.tif", "raster:bands": [{"scale": 0.0001, "offset": -0.1}]}),
+        );
+        let (s, o) = reflectance_transform(&es, es.asset("b").unwrap(), "sentinel-2-l2a").unwrap();
+        assert!((3000.0 * s + o - 0.3).abs() < 1e-12);
+    }
+
+    /// Other collections use the STAC raster extension (Landsat C2 L2 SR).
+    #[test]
+    fn reflectance_from_raster_bands_scale_offset() {
+        let item = refl_item(
+            "landsat-c2-l2",
+            serde_json::json!({"datetime": "2024-01-01T00:00:00Z"}),
+            serde_json::json!({"href": "x.tif", "raster:bands": [{"scale": 2.75e-5, "offset": -0.2, "nodata": 0}]}),
+        );
+        let (s, o) =
+            reflectance_transform(&item, item.asset("b").unwrap(), "landsat-c2-l2").unwrap();
+        assert_eq!((s, o), (2.75e-5, -0.2));
+    }
+
+    /// Nothing to derive a conversion from: None, never a guess.
+    #[test]
+    fn reflectance_unknown_without_metadata() {
+        let item = refl_item(
+            "some-collection",
+            serde_json::json!({"datetime": "2024-01-01T00:00:00Z"}),
+            serde_json::json!({"href": "x.tif", "raster:bands": [{"nodata": 0}]}),
+        );
+        assert!(
+            reflectance_transform(&item, item.asset("b").unwrap(), "some-collection").is_none()
+        );
+        let bare = refl_item(
+            "some-collection",
+            serde_json::json!({}),
+            serde_json::json!({"href": "x.tif"}),
+        );
+        assert!(
+            reflectance_transform(&bare, bare.asset("b").unwrap(), "some-collection").is_none()
+        );
+    }
+
+    /// NaN (nodata) stays NaN; finite cells are mapped.
+    #[test]
+    fn linear_transform_keeps_nodata() {
+        let mut r = surtgis_core::Raster::filled(1, 2, 3000.0);
+        r.set(0, 1, f64::NAN).unwrap();
+        apply_linear_transform(&mut r, 1e-4, -0.1);
+        assert!((r.get(0, 0).unwrap() - 0.2).abs() < 1e-12);
+        assert!(r.get(0, 1).unwrap().is_nan());
+    }
 
     #[test]
     fn retry_with_backoff_succeeds_after_transient_failures() {

@@ -384,8 +384,10 @@ fn fetch_s2_band(
     let dem_ref = surtgis_core::io::read_geotiff::<f64, _>(align_to, None)
         .context("Failed to read DEM for grid reference")?;
 
-    // Call the generic STAC handler (collection-agnostic with auto cloud masking)
-    super::stac::fetch_stac_band(
+    // Call the generic STAC handler (collection-agnostic with auto cloud
+    // masking), in surface reflectance: SAVI and EVI are computed from these
+    // bands and their constants assume a 0-1 scale.
+    super::stac::fetch_stac_band_as(
         "pc", // Planetary Computer catalog
         bbox,
         collection,
@@ -393,6 +395,7 @@ fn fetch_s2_band(
         datetime,
         max_scenes,
         Some(&dem_ref), // Align to DEM grid
+        super::stac::BandUnits::Reflectance,
     )
 }
 
@@ -908,7 +911,33 @@ fn required_bands(index: &str) -> Result<Vec<&'static str>> {
     }
 }
 
+/// Indices whose formulas carry additive constants (L, C1/C2, +1) and are
+/// therefore only valid on surface reflectance in [0, 1].
+#[cfg(feature = "cloud")]
+fn index_needs_reflectance(index: &str) -> bool {
+    matches!(
+        index.to_lowercase().as_str(),
+        "savi" | "evi" | "evi2" | "msavi"
+    )
+}
+
+/// Largest finite value over the bands, when it exceeds what surface
+/// reflectance can take (> 2): the bands are then not on a 0-1 scale.
+#[cfg(feature = "cloud")]
+fn non_reflectance_max(bands: &HashMap<&str, Raster<f64>>) -> Option<f64> {
+    let max = bands
+        .values()
+        .flat_map(|r| r.data().iter().copied())
+        .filter(|v| v.is_finite())
+        .fold(f64::NEG_INFINITY, f64::max);
+    (max > 2.0).then_some(max)
+}
+
 /// Compute a spectral index from a map of band_name → Raster.
+///
+/// Bands must be surface reflectance on a 0-1 scale (the temporal pipeline
+/// converts them in `fetch_stac_band_as`). Normalised differences do not
+/// depend on the scale, but SAVI, EVI, EVI2 and MSAVI do.
 #[cfg(feature = "cloud")]
 fn compute_index(index: &str, bands: &HashMap<&str, Raster<f64>>) -> Result<Raster<f64>> {
     match index.to_lowercase().as_str() {
@@ -933,7 +962,7 @@ fn compute_index(index: &str, bands: &HashMap<&str, Raster<f64>>) -> Result<Rast
             &bands["blue"],
         )
         .context("BSI computation failed"),
-        "ndbi" => ndbi(&bands["nir"], &bands["swir16"]).context("NDBI computation failed"),
+        "ndbi" => ndbi(&bands["swir16"], &bands["nir"]).context("NDBI computation failed"),
         "ndmi" => ndmi(&bands["nir"], &bands["swir16"]).context("NDMI computation failed"),
         "ndsi" => ndsi(&bands["green"], &bands["swir16"]).context("NDSI computation failed"),
         "gndvi" => gndvi(&bands["nir"], &bands["green"]).context("GNDVI computation failed"),
@@ -1074,7 +1103,18 @@ fn handle_temporal_pipeline(
             let dt = win_dt.clone();
             let ms = max_scenes;
             handles.push(std::thread::spawn(move || {
-                let result = super::stac::fetch_stac_band(&cat, &bb, &col, &bn, &dt, ms, None);
+                // Indices are defined on surface reflectance: SAVI/EVI/EVI2/
+                // MSAVI carry additive constants that are wrong on DN.
+                let result = super::stac::fetch_stac_band_as(
+                    &cat,
+                    &bb,
+                    &col,
+                    &bn,
+                    &dt,
+                    ms,
+                    None,
+                    super::stac::BandUnits::Reflectance,
+                );
                 (bn, result)
             }));
         }
@@ -1120,6 +1160,18 @@ fn handle_temporal_pipeline(
                     *raster = aligned;
                 }
             }
+        }
+
+        if index_needs_reflectance(index)
+            && let Some(max) = non_reflectance_max(&bands_map)
+        {
+            eprintln!(
+                "  ⚠️ {} expects surface reflectance (0-1) but the bands reach {:.0}: \
+                 the collection gives no reflectance scale, so this index is not \
+                 on its documented scale",
+                index.to_uppercase(),
+                max
+            );
         }
 
         // Compute spectral index
@@ -1459,4 +1511,77 @@ fn handle_temporal_pipeline(
     println!();
 
     Ok(())
+}
+
+#[cfg(all(test, feature = "cloud"))]
+mod tests {
+    use super::*;
+    use surtgis_core::GeoTransform;
+
+    fn band(v: f64) -> Raster<f64> {
+        let mut r = Raster::filled(3, 3, v);
+        r.set_transform(GeoTransform::new(0.0, 3.0, 1.0, -1.0));
+        r
+    }
+
+    fn center(r: &Raster<f64>) -> f64 {
+        r.get(1, 1).unwrap()
+    }
+
+    /// NDBI = (SWIR1 - NIR) / (SWIR1 + NIR) (Zha et al. 2003): built-up land,
+    /// with SWIR1 above NIR, is positive. The temporal pipeline used to pass
+    /// the bands swapped and return NDMI (the negated NDBI).
+    #[test]
+    fn temporal_ndbi_is_swir_minus_nir() {
+        let mut bands: HashMap<&str, Raster<f64>> = HashMap::new();
+        bands.insert("nir", band(0.20));
+        bands.insert("swir16", band(0.25));
+        let ndbi_v = center(&compute_index("ndbi", &bands).unwrap());
+        let ndmi_v = center(&compute_index("ndmi", &bands).unwrap());
+        assert!((ndbi_v - 0.05 / 0.45).abs() < 1e-12, "ndbi = {ndbi_v}");
+        assert!((ndbi_v + ndmi_v).abs() < 1e-12, "NDBI must be -NDMI");
+    }
+
+    /// Mirror of the finding's numbers: SAVI/EVI/EVI2/MSAVI on Sentinel-2
+    /// DN (x 1e4) differ from the same surface in reflectance; once the bands
+    /// go through the reflectance conversion the indices match the
+    /// reflectance values (Huete 1988; Huete et al. 2002; Jiang et al. 2008;
+    /// Qi et al. 1994).
+    #[test]
+    fn scale_dependent_indices_match_reflectance_after_conversion() {
+        let refl = |n: f64, r: f64, b: f64| {
+            let mut m: HashMap<&str, Raster<f64>> = HashMap::new();
+            m.insert("nir", band(n));
+            m.insert("red", band(r));
+            m.insert("blue", band(b));
+            m
+        };
+        let truth = refl(0.30, 0.05, 0.03);
+        let mut dn = refl(3000.0, 500.0, 300.0);
+        assert_eq!(non_reflectance_max(&dn), Some(3000.0));
+        assert_eq!(non_reflectance_max(&truth), None);
+        for idx in ["savi", "evi", "evi2", "msavi"] {
+            assert!(index_needs_reflectance(idx));
+            let t = center(&compute_index(idx, &truth).unwrap());
+            let raw = center(&compute_index(idx, &dn).unwrap());
+            assert!((t - raw).abs() > 0.3, "{idx}: DN {raw} vs refl {t}");
+        }
+        // Expected reflectance values from the finding (python re-check).
+        let expect = [
+            ("savi", 0.4412),
+            ("evi", 0.4545),
+            ("evi2", 0.4401),
+            ("msavi", 0.4258),
+        ];
+        for r in dn.values_mut() {
+            super::super::stac::apply_linear_transform(r, 1e-4, 0.0);
+        }
+        for (idx, e) in expect {
+            let v = center(&compute_index(idx, &dn).unwrap());
+            let t = center(&compute_index(idx, &truth).unwrap());
+            assert!((v - t).abs() < 1e-9, "{idx}: {v} vs {t}");
+            assert!((v - e).abs() < 1e-4, "{idx}: {v} vs {e}");
+        }
+        assert!(!index_needs_reflectance("ndvi"));
+    }
 }

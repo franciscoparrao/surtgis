@@ -10,6 +10,40 @@ breaking changes only ship in a major version and are called out under a
 
 ### Fixed
 
+- CLI `pipeline temporal --index ndbi` passed NIR and SWIR1 to `ndbi` in
+  the wrong order and returned (NIR − SWIR1)/(NIR + SWIR1), which is NDMI,
+  the negated NDBI. Built-up land, positive in NDBI (Zha et al. 2003), came
+  out negative and every trend or phenology result on it had its sign
+  flipped. It now computes (SWIR1 − NIR)/(SWIR1 + NIR), as the library
+  function, the susceptibility pipeline and its manifest already did.
+  **Values change** (sign) for every `pipeline temporal --index ndbi` run.
+  Evidence: with SWIR1 = 0.25 and NIR = 0.20, the temporal pipeline gave
+  −0.111 before the fix and now gives +0.111, equal to −NDMI.
+
+- `pipeline temporal` and the imagery step of `pipeline susceptibility`
+  computed SAVI, EVI, EVI2 and MSAVI on the raw digital numbers served by
+  STAC (Sentinel-2 L2A × 10 000), while their constants (L = 0.5, L = 1,
+  `+ 1`) are defined on surface reflectance in 0–1 (Huete 1988; Huete et al.
+  2002; Jiang et al. 2008; Qi et al. 1994). On DN the constants vanish and,
+  for example, SAVI ≈ 1.5 × NDVI. Both pipelines now convert each scene to
+  reflectance before the median composite: Sentinel-2 L2A as
+  (DN + BOA_ADD_OFFSET)/10 000, with the processing-baseline offset rule of
+  `stac composite`; other collections with the asset's STAC `raster:bands`
+  scale/offset (Landsat C2 L2: 2.75e-5, −0.2). Scenes with no known
+  conversion are dropped when others have one, and when none has, the band
+  is used as served with a warning; `pipeline temporal` also warns when a
+  scale-dependent index gets bands above 2. **Values change**: SAVI, EVI,
+  EVI2 and MSAVI from both pipelines; for Sentinel-2 L2A scenes of
+  baseline ≥ 04.00 (2022 on) on Planetary Computer, and for Landsat C2 L2,
+  the normalised differences (NDVI, NDWI, NBR, …) change too, because the
+  offset is now removed. The library functions were correct for
+  reflectance input; their docs (Rust and Python) now state that unit
+  requirement. Evidence: NIR = 0.30, Red = 0.05, Blue = 0.03 in DN × 10⁴
+  gave SAVI 1.071, EVI 1.666, EVI2 1.488 and MSAVI 0.833; after conversion
+  they give 0.441, 0.455, 0.440 and 0.426, the reflectance values; unit
+  tests cover the baseline ≥ 04.00, pre-04.00, Earth Search
+  (offset already applied), Landsat `raster:bands` and no-metadata cases.
+
 - CLI `terrain wind-exposure --direction` converted the bearing to radians
   before passing it to `wind_exposure`, which compares it with azimuths in
   degrees. Every direction therefore collapsed to the N/NE sector (the

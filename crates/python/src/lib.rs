@@ -1039,6 +1039,9 @@ fn ndwi_compute<'py>(
 }
 
 /// Compute SAVI from NIR and Red bands.
+///
+/// Bands must be surface reflectance on a 0-1 scale (not integer DN such as
+/// Sentinel-2 L2A x 10000): the index's additive constant assumes it.
 #[pyfunction]
 #[pyo3(signature = (nir, red, l_factor=0.5))]
 fn savi_compute<'py>(
@@ -1101,6 +1104,9 @@ fn nbr_compute<'py>(
 }
 
 /// Compute EVI (Enhanced Vegetation Index) from NIR, Red, and Blue bands.
+///
+/// Bands must be surface reflectance on a 0-1 scale (not integer DN such as
+/// Sentinel-2 L2A x 10000): the index's additive constant assumes it.
 #[pyfunction]
 #[pyo3(signature = (nir, red, blue, g=2.5, c1=6.0, c2=7.5, l=1.0))]
 fn evi_compute<'py>(
@@ -1247,6 +1253,9 @@ fn ndmi_compute<'py>(
 }
 
 /// Compute MSAVI (Modified Soil-Adjusted Vegetation Index) from NIR and Red bands.
+///
+/// Bands must be surface reflectance on a 0-1 scale (not integer DN such as
+/// Sentinel-2 L2A x 10000): the index's additive constant assumes it.
 #[pyfunction]
 fn msavi_compute<'py>(
     py: Python<'py>,
@@ -1262,6 +1271,9 @@ fn msavi_compute<'py>(
 }
 
 /// Compute EVI2 (Two-band Enhanced Vegetation Index) from NIR and Red bands.
+///
+/// Bands must be surface reflectance on a 0-1 scale (not integer DN such as
+/// Sentinel-2 L2A x 10000): the index's additive constant assumes it.
 #[pyfunction]
 fn evi2_compute<'py>(
     py: Python<'py>,

@@ -198,11 +198,17 @@ Returns:
 
 def evi2_compute(nir: npt.NDArray[np.float64], red: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
     """Compute EVI2 (Two-band Enhanced Vegetation Index) from NIR and Red bands.
+
+Bands must be surface reflectance on a 0-1 scale (not integer DN such as
+Sentinel-2 L2A x 10000): the index's additive constant assumes it.
     """
     ...
 
 def evi_compute(nir: npt.NDArray[np.float64], red: npt.NDArray[np.float64], blue: npt.NDArray[np.float64], g: float = 2.5, c1: float = 6.0, c2: float = 7.5, l: float = 1.0) -> npt.NDArray[np.float64]:
     """Compute EVI (Enhanced Vegetation Index) from NIR, Red, and Blue bands.
+
+Bands must be surface reflectance on a 0-1 scale (not integer DN such as
+Sentinel-2 L2A x 10000): the index's additive constant assumes it.
     """
     ...
 
@@ -536,6 +542,9 @@ Returns a tuple (mrvbf, mrrtf).
 
 def msavi_compute(nir: npt.NDArray[np.float64], red: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
     """Compute MSAVI (Modified Soil-Adjusted Vegetation Index) from NIR and Red bands.
+
+Bands must be surface reflectance on a 0-1 scale (not integer DN such as
+Sentinel-2 L2A x 10000): the index's additive constant assumes it.
     """
     ...
 
@@ -751,6 +760,9 @@ Returns:
 
 def savi_compute(nir: npt.NDArray[np.float64], red: npt.NDArray[np.float64], l_factor: float = 0.5) -> npt.NDArray[np.float64]:
     """Compute SAVI from NIR and Red bands.
+
+Bands must be surface reflectance on a 0-1 scale (not integer DN such as
+Sentinel-2 L2A x 10000): the index's additive constant assumes it.
     """
     ...
 
