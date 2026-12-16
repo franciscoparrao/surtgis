@@ -10,6 +10,23 @@ breaking changes only ship in a major version and are called out under a
 
 ### Fixed
 
+- `terrain::valley_depth` (CLI `terrain valley-depth`, `pipeline --extras`
+  `valley_depth.tif`, Python `valley_depth_compute`) did not compute valley
+  depth. It filled the depressions of the inverted DEM and subtracted, which
+  measures the height of closed hills above their spill saddle: the output
+  was 0 in every valley that drains to the grid edge and positive only on
+  summits, the opposite of the documented "0 at ridges, increasing toward
+  valley bottoms". It now follows SAGA's "Valley Depth" (Conrad et al.,
+  2015): ridges are the channel network (Strahler order >= 4, or the highest
+  order on small grids) of the inverted DEM, a ridge level is interpolated
+  between them by Laplace interpolation solved coarse-to-fine and kept at or
+  above the surface, and valley depth = ridge level - elevation. **Values
+  change** everywhere; `terrain relative-slope-position` fed with this raster
+  changes too. Evidence: on two parallel ridges 100 m above the valley floor
+  the old code gave 0 on the floor (new: 100 ± 5, 0 on the ridges, rising
+  monotonically between them); a 60 m hill standing in the valley no longer
+  gets the largest depth of the grid.
+
 - `terrain::pennock` (CLI `terrain pennock`) compared its curvature
   thresholds with profile and plan curvature in 1/m (rad/m), but the default
   0.1 is the Pennock et al. (1987) threshold in **degrees per metre**
