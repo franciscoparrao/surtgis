@@ -10,6 +10,29 @@ breaking changes only ship in a major version and are called out under a
 
 ### Fixed
 
+- `terrain::positive_openness` / `terrain::negative_openness` (CLI
+  `terrain openness-positive` / `openness-negative`, Python
+  `openness_positive` / `openness_negative`, WASM, GUI, `pipeline` features
+  `openness_positive.tif` / `openness_negative.tif`) clamped the elevation
+  angle of every direction at 0°, so each direction contributed at most 90°
+  and both outputs stayed in [0, 90] although the documentation states
+  0–180° (Yokoyama et al. 2002 use signed angles: `φ = 90° − β`,
+  `ψ = 90° + δ`). Peaks and ridges therefore had the same positive openness
+  as flat ground (90°), pits and valleys the same negative openness as flat
+  ground, and inclined planes were biased low (78.8° instead of 90° on the
+  plane `z = 0.5x + 0.2y`). The angle is now signed, as in the paper. Diagonal
+  rays also divided the height difference of the rounded cell by the
+  unrounded distance (1 instead of √2 at the first step), which inflated
+  their angles; the distance is now measured to the cell actually sampled.
+  Directions with no valid sample (DEM edge, NoData neighbour) are left out
+  of the mean instead of counting as 90°, and a cell with no valid direction
+  is NaN. **Values change**: convex cells now have positive openness above
+  90° and concave cells negative openness above 90°; every cell on sloping
+  terrain changes. Evidence: new unit tests in `terrain/openness.rs` — a cone
+  with 30° flanks gives positive openness 120° at the peak (was 90°) and
+  negative openness 120° at a pit (was 90°); an inclined plane gives 90°
+  exactly in both outputs (was 78.80°).
+
 - `terrain::mrvbf` (CLI `terrain mrvbf`, Python `mrvbf_compute`, WASM
   `mrvbf`, `pipeline` feature `mrvbf.tif`) cited Gallant & Dowling (2003)
   but computed a different index. Lowness was the linear `1 - PCTL` instead
