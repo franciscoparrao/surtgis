@@ -10,6 +10,26 @@ breaking changes only ship in a major version and are called out under a
 
 ### Fixed
 
+- `hydrology::flow_accumulation_tfga` (Python
+  `flow_accumulation_tfga_compute`, GUI "Flow Accumulation (TFGA)") split each facet's flow between its two
+  bounding neighbours the wrong way round: the neighbour farther from the
+  facet's downslope direction received the larger share. The code compared
+  the gradient with the lower angle of the facet, which is always the second
+  neighbour, and gave that closeness to the first. On a plane falling due
+  east no flow reached the east neighbour (half went to NE, half to SE); on a
+  plane falling at 10 deg from east toward south-east, E got 0.222 and SE
+  0.778. The split now follows the documented rule and D-infinity
+  (Tarboton, 1997): each neighbour's share falls linearly with its angular
+  distance from the gradient, so at 10 deg E gets 35/45 = 0.778 and SE 0.222,
+  and a gradient aligned with a cardinal or diagonal neighbour sends all of
+  the facet's flow to that neighbour. Totals per cell are unchanged (the
+  shares still sum to one). **Values change** for every result on sloped
+  terrain: accumulation concentrates along the steepest descent instead of
+  spreading sideways. Evidence: new unit tests on planar 3x3 neighbourhoods
+  (10, 35, 100 and 330 deg; eight aligned directions; shares sum to one every
+  7.5 deg) and a due-east plane whose row accumulates 0, 1, 2, ... (the old
+  code gave 2 at column 1).
+
 - `hydrology::breach_depressions` (CLI `hydrology breach`, Python
   `breach_depressions`, GUI "Breach depressions") did not breach a depression
   whose least-cost outlet was the raster border at a higher elevation than
