@@ -210,6 +210,36 @@ mod tests {
         );
     }
 
+    /// `wind_direction` is in degrees: a wall to the west shelters the
+    /// centre for a west wind (270) but not for an east wind (90).
+    #[test]
+    fn test_wind_direction_selects_sector_in_degrees() {
+        let mut dem = Raster::filled(21, 21, 0.0_f64);
+        dem.set_transform(GeoTransform::new(0.0, 21.0, 1.0, -1.0));
+        for row in 0..21 {
+            for col in 0..3 {
+                dem.set(row, col, 50.0).unwrap();
+            }
+        }
+        let run = |dir: f64| {
+            wind_exposure(
+                &dem,
+                WindExposureParams {
+                    radius: 15,
+                    wind_direction: Some(dir),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .get(10, 10)
+            .unwrap()
+        };
+        assert!(run(270.0) > 1.0, "west wind must see the west wall");
+        assert!(run(90.0).abs() < 1e-9, "east wind must not see it");
+        // A radian value (4.712) is a bearing near north, not west.
+        assert!(run(270.0_f64.to_radians()).abs() < 1e-9);
+    }
+
     #[test]
     fn test_wind_direction_filter() {
         let mut dem = Raster::filled(21, 21, 100.0_f64);

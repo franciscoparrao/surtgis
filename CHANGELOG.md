@@ -10,6 +10,19 @@ breaking changes only ship in a major version and are called out under a
 
 ### Fixed
 
+- CLI `terrain wind-exposure --direction` converted the bearing to radians
+  before passing it to `wind_exposure`, which compares it with azimuths in
+  degrees. Every direction therefore collapsed to the N/NE sector (the
+  default `--direction 270` used azimuths 0° and 45° instead of 225°, 270°
+  and 315°), and the Topex shelter was computed for the wrong side. The
+  bearing is now passed in degrees, as `--help` documents. **Values change**
+  for every `terrain wind-exposure` run; the library function, Python
+  `wind_exposure_compute`, the GUI and `pipeline` (all directions) were not
+  affected. Evidence: on a flat DEM with a 50 m wall to the west, the centre
+  cell gave Topex 0 for `--direction 270` before the fix and is now
+  positive (sheltered), while `--direction 90` gives 0; 0 and 360 give the
+  same value.
+
 - CLI `temporal trend --method theil-sen` (alias `streaming`) with
   `--times` wrote a slope one million times too small. The handler scaled
   the times by 10⁶ to store them as integer cube ticks and never scaled the

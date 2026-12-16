@@ -1721,3 +1721,76 @@ fn rasterize_help_documents_the_crs_rule_it_enforces() {
     .success();
     assert_eq!(covered("sinu.tif"), 36);
 }
+
+/// `terrain wind-exposure --direction` is in degrees from north and must
+/// select the azimuth sector around that bearing. It used to be converted to
+/// radians before reaching `wind_exposure` (which works in degrees), so every
+/// direction collapsed to the N/NE sector. A wall on one side of a flat DEM
+/// must shelter the centre only when the wind blows from that side.
+#[test]
+fn wind_exposure_direction_is_in_degrees() {
+    let dir = tempfile::tempdir().unwrap();
+    let n = 21;
+    // Flat ground at 0 m with a 50 m wall of 3 cells on one side.
+    let wall_dem = |side: &str| -> PathBuf {
+        let mut dem: Raster<f64> = Raster::new(n, n);
+        dem.set_transform(GeoTransform::new(0.0, n as f64, 1.0, -1.0));
+        for r in 0..n {
+            for c in 0..n {
+                let wall = match side {
+                    "west" => c < 3,
+                    "east" => c >= n - 3,
+                    "north" => r < 3,
+                    _ => unreachable!(),
+                };
+                dem.set(r, c, if wall { 50.0 } else { 0.0 }).unwrap();
+            }
+        }
+        let path = dir.path().join(format!("wall_{side}.tif"));
+        surtgis_core::io::write_geotiff(&dem, &path, None).unwrap();
+        path
+    };
+    let centre_topex = |dem: &Path, direction: &str| -> f64 {
+        let out = dir.path().join(format!(
+            "we_{}_{}.tif",
+            dem.file_stem().unwrap().to_string_lossy(),
+            direction
+        ));
+        surtgis_cmd()
+            .args(["terrain", "wind-exposure"])
+            .arg(dem)
+            .arg(&out)
+            .args(["--direction", direction, "--radius", "15"])
+            .assert()
+            .success();
+        let got: Raster<f64> = surtgis_core::io::read_geotiff(&out, None).unwrap();
+        got.get(n / 2, n / 2).unwrap()
+    };
+
+    let west = wall_dem("west");
+    let east = wall_dem("east");
+    let north = wall_dem("north");
+    // West wind, wall to the west: sheltered (positive Topex).
+    let v = centre_topex(&west, "270");
+    assert!(v > 1.0, "west wind, west wall: expected shelter, got {v}");
+    // West wind, wall to the east (lee side): the W sector sees flat ground.
+    let v = centre_topex(&east, "270");
+    assert!(v.abs() < 1e-9, "west wind, east wall: expected 0, got {v}");
+    // East wind, wall to the east: sheltered.
+    let v = centre_topex(&east, "90");
+    assert!(v > 1.0, "east wind, east wall: expected shelter, got {v}");
+    // North wind across the 0/360 wrap: 0 and 360 select the same sector.
+    let v0 = centre_topex(&north, "0");
+    let v360 = centre_topex(&north, "360");
+    assert!(
+        v0 > 1.0,
+        "north wind, north wall: expected shelter, got {v0}"
+    );
+    assert_eq!(v0, v360, "0 and 360 degrees must give the same Topex");
+    // South wind, wall to the north (lee side): nothing in the S sector.
+    let v = centre_topex(&north, "180");
+    assert!(
+        v.abs() < 1e-9,
+        "south wind, north wall: expected 0, got {v}"
+    );
+}
