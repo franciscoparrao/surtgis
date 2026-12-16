@@ -10,6 +10,33 @@ breaking changes only ship in a major version and are called out under a
 
 ### Fixed
 
+- `hydrology::nested_depressions` (also the GUI "Nested Depressions" tool)
+  reported spill elevations that were not spill points. Every new cell that
+  joined a basin counted as a "merge of two basins", so a depression was
+  frozen at the elevation where it first reached `min_area` cells, one
+  contour step above its bottom, instead of at its pour point. The DEM edge
+  and nodata were not outlets either, so open hillslopes that drain off the
+  grid were reported as depressions, with a parent covering most of the
+  DEM. A cell now counts as a spill point only when it touches two or more
+  basins that existed before it, or a basin and an outlet (the DEM edge or a
+  cell next to nodata, as in Priority-Flood). Basins below `min_depth` or
+  `min_area` at their spill point are absorbed as noise instead of cutting
+  the larger depression. `labels` now holds the innermost depression of each
+  cell (a compound depression for cells above its children), `depth` is the
+  water depth when the reported depressions are filled (NaN on nodata
+  cells), and compound depressions get their `volume`. Sentinel nodata
+  values (not only NaN) are now honoured. **Values change**: depressions,
+  spill elevations, depths, areas, volumes and both rasters. Evidence: on a
+  7×7 DEM at 10 with a pit of 1 inside a cross of 5s, the old code gave
+  spill 5, depth 4, area 3; it now gives spill 10, depth 9, area 5. On a
+  21×21 cone (rim at 10) it gave depth 1 on 1 cell; the depth raster now
+  equals the Priority-Flood fill depth on every cell. Ridges, tilted planes
+  and tents that drain to the edge now give no depressions (before: 1-3).
+  With `min_depth = 0` and `min_area = 1`, the depth raster equals
+  `priority_flood_flat(dem) - dem` on 40 random DEMs (unit test). The module
+  docs now cite Wu et al. (2019) correctly (JAWRA 55(2):354-368, not Water
+  Resources Research 55(3)).
+
 - CLI `pipeline temporal --index ndbi` passed NIR and SWIR1 to `ndbi` in
   the wrong order and returned (NIR − SWIR1)/(NIR + SWIR1), which is NDMI,
   the negated NDBI. Built-up land, positive in NDBI (Zha et al. 2003), came
