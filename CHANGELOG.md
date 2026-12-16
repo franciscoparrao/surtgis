@@ -10,6 +10,27 @@ breaking changes only ship in a major version and are called out under a
 
 ### Fixed
 
+- `terrain::pennock` (CLI `terrain pennock`) compared its curvature
+  thresholds with profile and plan curvature in 1/m (rad/m), but the default
+  0.1 is the Pennock et al. (1987) threshold in **degrees per metre**
+  (0.1 °/m = 0.001745 1/m), the unit WhiteboxTools `PennockLandformClass`
+  also uses. The default threshold was therefore about 57 times too wide:
+  real terrain almost never reaches |profile curvature| > 0.1 1/m, so the
+  shoulder (2, 3) and footslope (6, 7) classes were empty and every sloping
+  cell became a backslope (4, 5). Curvatures are now converted to °/m before
+  the comparison, and `PennockParams`, the module docs and
+  `--curv-threshold --help` state the unit. **Values change**: shoulders and
+  footslopes now appear with the defaults. A threshold passed explicitly in
+  1/m must be multiplied by 180/π (57.2958) to keep its old meaning; for
+  example, `--curv-threshold 5.7296` reproduces the old default. Evidence:
+  on `tests/fixtures/andes_chile_30m_utm.tif` the old behaviour gave level
+  2.74 %, shoulder 0.00 %, backslope 97.26 %, footslope 0.00 %; the default
+  now gives level 2.74 %, shoulder 15.96 %, backslope 62.07 %, footslope
+  19.23 %, which is the split an independent re-implementation found with
+  0.1 °/m. New unit tests in `terrain/pennock.rs` place a 0.27 °/m convex
+  cylinder in a shoulder class (it was a backslope) and a 0.054 °/m one in
+  a backslope class, or in a shoulder class with a 0.03 °/m threshold.
+
 - `terrain::viewshed_pderl` (CLI `terrain viewshed-pderl`) documented
   `max_radius = 0` as "unlimited", but replaced it with `max(rows, cols)`
   cells and analysed only cells within that Euclidean distance. With the

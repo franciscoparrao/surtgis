@@ -1239,7 +1239,7 @@ pub enum TerrainCommands {
         /// Slope threshold (degrees) for "level" class
         #[arg(long, default_value = "3.0")]
         slope_threshold: f64,
-        /// Profile curvature threshold for linear vs convex/concave
+        /// Profile curvature threshold in degrees per metre (deg/m) for linear vs convex/concave (Pennock et al. 1987)
         #[arg(long, default_value = "0.1")]
         curv_threshold: f64,
     },
