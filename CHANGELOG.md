@@ -10,6 +10,32 @@ breaking changes only ship in a major version and are called out under a
 
 ### Fixed
 
+- `terrain::mrvbf` (CLI `terrain mrvbf`, Python `mrvbf_compute`, WASM
+  `mrvbf`, `pipeline` feature `mrvbf.tif`) cited Gallant & Dowling (2003)
+  but computed a different index. Lowness was the linear `1 - PCTL` instead
+  of the sigmoid `1/(1+(PCTL/0.4)^3)`; flatness and lowness were combined
+  with `min` instead of the product; flatness was not carried across scales
+  (no combined flatness `CF_L = CF_(L-1)·F_L`), so terrain rough at the input
+  resolution could be flagged as a broad valley at coarse steps; and steps
+  were merged with a hard `> 0.5` cut and `max(L - 0.5 + v)` instead of the
+  soft weight `W_L = 1 - 1/(1+(VF_L/0.4)^p_L)` with
+  `MRVBF_L = W_L·(L - 1 + VF_L) + (1 - W_L)·MRVBF_(L-1)`. Step L therefore
+  wrote values in (L, L + 0.5], half a class above the paper's scale, so the
+  published thresholds (MRVBF < 0.5 = not valley bottom, integer class
+  boundaries) did not apply. The index now follows the paper: percentile
+  radius 3 then 6 cells, DEM coarsened by 3 per step from step 3 on and
+  interpolated back bilinearly, circular neighbourhood, and MRRTF built the
+  same way from `1/(1+((1-PCTL)/0.35)^3)` (SAGA's ridge threshold). Nodata
+  cells are now NaN in both outputs instead of 0. **Values change** for
+  every DEM: the output never exceeds `steps` (it reached `steps + 0.5`
+  before). Evidence: new tests in `terrain::mrvbf`; a flat plane gives
+  MRVBF_1 = 1 (was 1.5) and MRVBF_2 = 1.9978 as the paper's formula gives
+  (was 2.5); period-3 stripes 30 m high at 10 m cells, rough at the input
+  resolution but flat once aggregated, now stay below 0.5 (they were 3.5).
+  Remaining differences from the paper are documented in the module: a 3x3
+  block mean instead of Gaussian smoothing before subsampling, and early stop
+  when the coarse grid would be smaller than 3x3.
+
 - `terrain::curvature` and `CurvatureStreaming` (CLI `terrain curvature`)
   used a single cell size, the pixel width in CRS units, for both axes. On
   a DEM in a geographic CRS (EPSG:4326, e.g. Copernicus GLO-30) that size is
