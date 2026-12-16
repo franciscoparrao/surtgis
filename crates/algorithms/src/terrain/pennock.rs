@@ -16,6 +16,12 @@
 //! Profile curvature > 0 = convex (shoulder), < 0 = concave (footslope).
 //! Plan curvature > 0 = divergent, < 0 = convergent.
 //!
+//! Curvature thresholds are in **degrees per metre** (°/m), as in Pennock
+//! et al. (1987) and WhiteboxTools `PennockLandformClass`: the defaults are
+//! slope 3°, profile curvature ±0.10 °/m and plan curvature 0 °/m. The
+//! curvatures (Evans-Young, 1/m = rad/m) are converted to °/m before the
+//! comparison.
+//!
 //! Reference: Pennock, Zebarth & De Jong (1987) "Landform classification
 //! and soil distribution in hummocky terrain, Saskatchewan"
 
@@ -30,10 +36,13 @@ use surtgis_core::{Error, Result};
 pub struct PennockParams {
     /// Slope threshold in degrees below which terrain is "level" (default 3.0)
     pub slope_threshold: f64,
-    /// Profile curvature threshold: values within ±this are "linear/backslope" (default 0.1)
+    /// Profile curvature threshold in degrees per metre (°/m): values within
+    /// ±this are "linear/backslope" (default 0.1 °/m, Pennock et al. 1987;
+    /// equals 0.001745 1/m)
     pub profile_curv_threshold: f64,
-    /// Plan curvature threshold: values within ±this are treated as neither
-    /// divergent nor convergent (default 0.0 = split at zero)
+    /// Plan curvature threshold in degrees per metre (°/m): cells with plan
+    /// curvature above it are divergent, the rest convergent
+    /// (default 0.0 = split at zero)
     pub plan_curv_threshold: f64,
 }
 
@@ -103,8 +112,9 @@ pub fn pennock(dem: &Raster<f64>, params: PennockParams) -> Result<Raster<f64>> 
                 }
 
                 let s = unsafe { slp.get_unchecked(row, col) };
-                let pc = unsafe { prof.get_unchecked(row, col) };
-                let plc = unsafe { plan.get_unchecked(row, col) };
+                // curvature() returns 1/m (rad/m); thresholds are in °/m.
+                let pc = unsafe { prof.get_unchecked(row, col) }.to_degrees();
+                let plc = unsafe { plan.get_unchecked(row, col) }.to_degrees();
 
                 if s.is_nan() || pc.is_nan() || plc.is_nan() {
                     continue;
@@ -169,6 +179,65 @@ mod tests {
                 v
             );
         }
+    }
+
+    /// Cylinder z = 0.2·x − c·x²/2 on a 10 m grid (slope ≈ 11.3°, plan
+    /// curvature 0). Its profile curvature at the centre is
+    /// c / (1 + 0.2²)^1.5 ≈ 0.943·c in 1/m.
+    fn cylinder(c: f64) -> Raster<f64> {
+        let n = 21;
+        let mut dem = Raster::new(n, n);
+        dem.set_transform(GeoTransform::new(0.0, 210.0, 10.0, -10.0));
+        for r in 0..n {
+            for col in 0..n {
+                let x = (col as f64 - 10.0) * 10.0;
+                dem.set(r, col, 500.0 + 0.2 * x - c * x * x / 2.0).unwrap();
+            }
+        }
+        dem
+    }
+
+    fn centre_class(c: f64, params: PennockParams) -> u8 {
+        pennock(&cylinder(c), params).unwrap().get(10, 10).unwrap() as u8
+    }
+
+    #[test]
+    fn test_threshold_is_degrees_per_metre() {
+        // kv ≈ 0.0047 1/m = 0.27 °/m: beyond the default ±0.1 °/m, so the
+        // convex cell is a shoulder and the concave one a footslope
+        // (Pennock et al. 1987; WhiteboxTools PennockLandformClass).
+        let convex = centre_class(0.005, PennockParams::default());
+        assert!(
+            convex == PENNOCK_DIV_SHOULDER || convex == PENNOCK_CONV_SHOULDER,
+            "convex 0.27 deg/m should be a shoulder, got {convex}"
+        );
+        let concave = centre_class(-0.005, PennockParams::default());
+        assert!(
+            concave == PENNOCK_DIV_FOOTSLOPE || concave == PENNOCK_CONV_FOOTSLOPE,
+            "concave -0.27 deg/m should be a footslope, got {concave}"
+        );
+    }
+
+    #[test]
+    fn test_threshold_boundary_degrees_per_metre() {
+        // kv ≈ 0.00094 1/m = 0.054 °/m: inside ±0.1 °/m → backslope.
+        let weak = centre_class(0.001, PennockParams::default());
+        assert!(
+            weak == PENNOCK_DIV_BACKSLOPE || weak == PENNOCK_CONV_BACKSLOPE,
+            "0.054 deg/m should be a backslope, got {weak}"
+        );
+        // Lowering the threshold to 0.03 °/m makes the same cell a shoulder.
+        let strict = centre_class(
+            0.001,
+            PennockParams {
+                profile_curv_threshold: 0.03,
+                ..PennockParams::default()
+            },
+        );
+        assert!(
+            strict == PENNOCK_DIV_SHOULDER || strict == PENNOCK_CONV_SHOULDER,
+            "0.054 deg/m with threshold 0.03 deg/m should be a shoulder, got {strict}"
+        );
     }
 
     #[test]

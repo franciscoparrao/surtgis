@@ -8,6 +8,344 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Fixed
+
+- `hydrology::nested_depressions` (also the GUI "Nested Depressions" tool)
+  reported spill elevations that were not spill points. Every new cell that
+  joined a basin counted as a "merge of two basins", so a depression was
+  frozen at the elevation where it first reached `min_area` cells, one
+  contour step above its bottom, instead of at its pour point. The DEM edge
+  and nodata were not outlets either, so open hillslopes that drain off the
+  grid were reported as depressions, with a parent covering most of the
+  DEM. A cell now counts as a spill point only when it touches two or more
+  basins that existed before it, or a basin and an outlet (the DEM edge or a
+  cell next to nodata, as in Priority-Flood). Basins below `min_depth` or
+  `min_area` at their spill point are absorbed as noise instead of cutting
+  the larger depression. `labels` now holds the innermost depression of each
+  cell (a compound depression for cells above its children), `depth` is the
+  water depth when the reported depressions are filled (NaN on nodata
+  cells), and compound depressions get their `volume`. Sentinel nodata
+  values (not only NaN) are now honoured. **Values change**: depressions,
+  spill elevations, depths, areas, volumes and both rasters. Evidence: on a
+  7×7 DEM at 10 with a pit of 1 inside a cross of 5s, the old code gave
+  spill 5, depth 4, area 3; it now gives spill 10, depth 9, area 5. On a
+  21×21 cone (rim at 10) it gave depth 1 on 1 cell; the depth raster now
+  equals the Priority-Flood fill depth on every cell. Ridges, tilted planes
+  and tents that drain to the edge now give no depressions (before: 1-3).
+  With `min_depth = 0` and `min_area = 1`, the depth raster equals
+  `priority_flood_flat(dem) - dem` on 40 random DEMs (unit test). The module
+  docs now cite Wu et al. (2019) correctly (JAWRA 55(2):354-368, not Water
+  Resources Research 55(3)).
+
+- CLI `pipeline temporal --index ndbi` passed NIR and SWIR1 to `ndbi` in
+  the wrong order and returned (NIR − SWIR1)/(NIR + SWIR1), which is NDMI,
+  the negated NDBI. Built-up land, positive in NDBI (Zha et al. 2003), came
+  out negative and every trend or phenology result on it had its sign
+  flipped. It now computes (SWIR1 − NIR)/(SWIR1 + NIR), as the library
+  function, the susceptibility pipeline and its manifest already did.
+  **Values change** (sign) for every `pipeline temporal --index ndbi` run.
+  Evidence: with SWIR1 = 0.25 and NIR = 0.20, the temporal pipeline gave
+  −0.111 before the fix and now gives +0.111, equal to −NDMI.
+
+- `pipeline temporal` and the imagery step of `pipeline susceptibility`
+  computed SAVI, EVI, EVI2 and MSAVI on the raw digital numbers served by
+  STAC (Sentinel-2 L2A × 10 000), while their constants (L = 0.5, L = 1,
+  `+ 1`) are defined on surface reflectance in 0–1 (Huete 1988; Huete et al.
+  2002; Jiang et al. 2008; Qi et al. 1994). On DN the constants vanish and,
+  for example, SAVI ≈ 1.5 × NDVI. Both pipelines now convert each scene to
+  reflectance before the median composite: Sentinel-2 L2A as
+  (DN + BOA_ADD_OFFSET)/10 000, with the processing-baseline offset rule of
+  `stac composite`; other collections with the asset's STAC `raster:bands`
+  scale/offset (Landsat C2 L2: 2.75e-5, −0.2). Scenes with no known
+  conversion are dropped when others have one, and when none has, the band
+  is used as served with a warning; `pipeline temporal` also warns when a
+  scale-dependent index gets bands above 2. **Values change**: SAVI, EVI,
+  EVI2 and MSAVI from both pipelines; for Sentinel-2 L2A scenes of
+  baseline ≥ 04.00 (2022 on) on Planetary Computer, and for Landsat C2 L2,
+  the normalised differences (NDVI, NDWI, NBR, …) change too, because the
+  offset is now removed. The library functions were correct for
+  reflectance input; their docs (Rust and Python) now state that unit
+  requirement. Evidence: NIR = 0.30, Red = 0.05, Blue = 0.03 in DN × 10⁴
+  gave SAVI 1.071, EVI 1.666, EVI2 1.488 and MSAVI 0.833; after conversion
+  they give 0.441, 0.455, 0.440 and 0.426, the reflectance values; unit
+  tests cover the baseline ≥ 04.00, pre-04.00, Earth Search
+  (offset already applied), Landsat `raster:bands` and no-metadata cases.
+
+- CLI `terrain wind-exposure --direction` converted the bearing to radians
+  before passing it to `wind_exposure`, which compares it with azimuths in
+  degrees. Every direction therefore collapsed to the N/NE sector (the
+  default `--direction 270` used azimuths 0° and 45° instead of 225°, 270°
+  and 315°), and the Topex shelter was computed for the wrong side. The
+  bearing is now passed in degrees, as `--help` documents. **Values change**
+  for every `terrain wind-exposure` run; the library function, Python
+  `wind_exposure_compute`, the GUI and `pipeline` (all directions) were not
+  affected. Evidence: on a flat DEM with a 50 m wall to the west, the centre
+  cell gave Topex 0 for `--direction 270` before the fix and is now
+  positive (sheltered), while `--direction 90` gives 0; 0 and 360 give the
+  same value.
+
+- CLI `temporal trend --method theil-sen` (alias `streaming`) with
+  `--times` wrote a slope one million times too small. The handler scaled
+  the times by 10⁶ to store them as integer cube ticks and never scaled the
+  slope back, so `slope.tif` was in value units per 10⁻⁶ time units instead
+  of per unit of `--times`, unlike `--method sens`, which the help describes
+  as the same Theil-Sen slope. The slope is now rescaled and matches `sens`.
+  **Values change** (×10⁶) whenever `--times` is given; runs without
+  `--times` (times 0, 1, 2, …) are unchanged. Times closer together than
+  10⁻⁶ units, non-finite or out-of-range times, and a `--times` count that
+  differs from the number of inputs now fail with a clear message.
+  Evidence: on a five-date stack with fractional-year times (2018.5 …
+  2023.1) and a known rate of 0.5 units/year, `theil-sen` gave 5·10⁻⁷ before
+  the fix and now gives 0.5, equal to `sens` within 1e-9 on every pixel; the
+  same holds for Unix-second times.
+
+- `terrain::vrm` (CLI `terrain vrm`, `terrain all` and `pipeline`
+  `vrm.tif`, Python `vrm_compute`, GUI) built its surface normals from
+  Horn's gradient sums without dividing them by `8 · cell_size`, so the
+  slope behind every normal was `atan(8 · cell_size · |∇z|)` instead of
+  `atan(|∇z|)`. Almost every non-flat cell was pushed towards 90°, the
+  normals lay nearly horizontal, VRM mostly measured aspect scatter, and the
+  cell size (and the Python `cell_size` argument) had no effect. The
+  normals now use the true slope, as in the standard GIS slope/aspect grids
+  of Sappington et al. (2007), with per-row metric cell sizes on geographic
+  (EPSG:4326) rasters in both the batch and the streaming path. **Values
+  change** on every non-planar surface, mostly downwards; flat and uniformly
+  tilted terrain still give 0. Evidence: on a V-shaped valley with 45° sides
+  and 10 m cells, the 3×3 VRM on the axis is now 0.1953, the analytic
+  `2(1 − cos θ)/3`, where the old code gave 0.6583; scaling the cell size
+  and the elevations by the same factor now leaves VRM unchanged, and
+  streaming matches batch on a geographic DEM.
+
+- `terrain::valley_depth` (CLI `terrain valley-depth`, `pipeline --extras`
+  `valley_depth.tif`, Python `valley_depth_compute`) did not compute valley
+  depth. It filled the depressions of the inverted DEM and subtracted, which
+  measures the height of closed hills above their spill saddle: the output
+  was 0 in every valley that drains to the grid edge and positive only on
+  summits, the opposite of the documented "0 at ridges, increasing toward
+  valley bottoms". It now follows SAGA's "Valley Depth" (Conrad et al.,
+  2015): ridges are the channel network (Strahler order >= 4, or the highest
+  order on small grids) of the inverted DEM, a ridge level is interpolated
+  between them by Laplace interpolation solved coarse-to-fine and kept at or
+  above the surface, and valley depth = ridge level - elevation. **Values
+  change** everywhere; `terrain relative-slope-position` fed with this raster
+  changes too. Evidence: on two parallel ridges 100 m above the valley floor
+  the old code gave 0 on the floor (new: 100 ± 5, 0 on the ridges, rising
+  monotonically between them); a 60 m hill standing in the valley no longer
+  gets the largest depth of the grid.
+
+- `terrain::pennock` (CLI `terrain pennock`) compared its curvature
+  thresholds with profile and plan curvature in 1/m (rad/m), but the default
+  0.1 is the Pennock et al. (1987) threshold in **degrees per metre**
+  (0.1 °/m = 0.001745 1/m), the unit WhiteboxTools `PennockLandformClass`
+  also uses. The default threshold was therefore about 57 times too wide:
+  real terrain almost never reaches |profile curvature| > 0.1 1/m, so the
+  shoulder (2, 3) and footslope (6, 7) classes were empty and every sloping
+  cell became a backslope (4, 5). Curvatures are now converted to °/m before
+  the comparison, and `PennockParams`, the module docs and
+  `--curv-threshold --help` state the unit. **Values change**: shoulders and
+  footslopes now appear with the defaults. A threshold passed explicitly in
+  1/m must be multiplied by 180/π (57.2958) to keep its old meaning; for
+  example, `--curv-threshold 5.7296` reproduces the old default. Evidence:
+  on `tests/fixtures/andes_chile_30m_utm.tif` the old behaviour gave level
+  2.74 %, shoulder 0.00 %, backslope 97.26 %, footslope 0.00 %; the default
+  now gives level 2.74 %, shoulder 15.96 %, backslope 62.07 %, footslope
+  19.23 %, which is the split an independent re-implementation found with
+  0.1 °/m. New unit tests in `terrain/pennock.rs` place a 0.27 °/m convex
+  cylinder in a shoulder class (it was a backslope) and a 0.054 °/m one in
+  a backslope class, or in a shoulder class with a 0.03 °/m threshold.
+
+- `terrain::viewshed_pderl` (CLI `terrain viewshed-pderl`) documented
+  `max_radius = 0` as "unlimited", but replaced it with `max(rows, cols)`
+  cells and analysed only cells within that Euclidean distance. With the
+  observer near an edge or a corner, the farthest cells lie beyond that
+  distance; they were never evaluated and came back as 0 (not visible), with
+  no NoData marker. The CLI always passes `max_radius = 0`, so every CLI run
+  with an off-centre observer was affected. `max_radius = 0` now analyses the
+  whole grid; a positive radius still clips by Euclidean distance as before.
+  **Values change** for cells farther than `max(rows, cols)` cells from the
+  observer (previously always 0). Observers whose farthest cell is within
+  that distance, such as a centred observer on a square DEM, are unchanged.
+  The module citation is also corrected to Wu, C. et al. (2021), *Earth
+  Science Informatics* 14:619-632. Evidence: new unit tests in
+  `terrain/pderl_viewshed.rs` — on a flat 30x30 DEM with the observer at
+  (0, 0), 166 cells were reported hidden (cell (29, 29) among them) and now
+  none are; a 40x30 DEM with the observer at (0, 15) had cell (38, 0) hidden
+  and now has every cell visible.
+
+- `terrain::positive_openness` / `terrain::negative_openness` (CLI
+  `terrain openness-positive` / `openness-negative`, Python
+  `openness_positive` / `openness_negative`, WASM, GUI, `pipeline` features
+  `openness_positive.tif` / `openness_negative.tif`) clamped the elevation
+  angle of every direction at 0°, so each direction contributed at most 90°
+  and both outputs stayed in [0, 90] although the documentation states
+  0–180° (Yokoyama et al. 2002 use signed angles: `φ = 90° − β`,
+  `ψ = 90° + δ`). Peaks and ridges therefore had the same positive openness
+  as flat ground (90°), pits and valleys the same negative openness as flat
+  ground, and inclined planes were biased low (78.8° instead of 90° on the
+  plane `z = 0.5x + 0.2y`). The angle is now signed, as in the paper. Diagonal
+  rays also divided the height difference of the rounded cell by the
+  unrounded distance (1 instead of √2 at the first step), which inflated
+  their angles; the distance is now measured to the cell actually sampled.
+  Directions with no valid sample (DEM edge, NoData neighbour) are left out
+  of the mean instead of counting as 90°, and a cell with no valid direction
+  is NaN. **Values change**: convex cells now have positive openness above
+  90° and concave cells negative openness above 90°; every cell on sloping
+  terrain changes. Evidence: new unit tests in `terrain/openness.rs` — a cone
+  with 30° flanks gives positive openness 120° at the peak (was 90°) and
+  negative openness 120° at a pit (was 90°); an inclined plane gives 90°
+  exactly in both outputs (was 78.80°).
+
+- `terrain::mrvbf` (CLI `terrain mrvbf`, Python `mrvbf_compute`, WASM
+  `mrvbf`, `pipeline` feature `mrvbf.tif`) cited Gallant & Dowling (2003)
+  but computed a different index. Lowness was the linear `1 - PCTL` instead
+  of the sigmoid `1/(1+(PCTL/0.4)^3)`; flatness and lowness were combined
+  with `min` instead of the product; flatness was not carried across scales
+  (no combined flatness `CF_L = CF_(L-1)·F_L`), so terrain rough at the input
+  resolution could be flagged as a broad valley at coarse steps; and steps
+  were merged with a hard `> 0.5` cut and `max(L - 0.5 + v)` instead of the
+  soft weight `W_L = 1 - 1/(1+(VF_L/0.4)^p_L)` with
+  `MRVBF_L = W_L·(L - 1 + VF_L) + (1 - W_L)·MRVBF_(L-1)`. Step L therefore
+  wrote values in (L, L + 0.5], half a class above the paper's scale, so the
+  published thresholds (MRVBF < 0.5 = not valley bottom, integer class
+  boundaries) did not apply. The index now follows the paper: percentile
+  radius 3 then 6 cells, DEM coarsened by 3 per step from step 3 on and
+  interpolated back bilinearly, circular neighbourhood, and MRRTF built the
+  same way from `1/(1+((1-PCTL)/0.35)^3)` (SAGA's ridge threshold). Nodata
+  cells are now NaN in both outputs instead of 0. **Values change** for
+  every DEM: the output never exceeds `steps` (it reached `steps + 0.5`
+  before). Evidence: new tests in `terrain::mrvbf`; a flat plane gives
+  MRVBF_1 = 1 (was 1.5) and MRVBF_2 = 1.9978 as the paper's formula gives
+  (was 2.5); period-3 stripes 30 m high at 10 m cells, rough at the input
+  resolution but flat once aggregated, now stay below 0.5 (they were 3.5).
+  Remaining differences from the paper are documented in the module: a 3x3
+  block mean instead of Gaussian smoothing before subsampling, and early stop
+  when the coarse grid would be smaller than 3x3.
+
+- `terrain::curvature` and `CurvatureStreaming` (CLI `terrain curvature`)
+  used a single cell size, the pixel width in CRS units, for both axes. On
+  a DEM in a geographic CRS (EPSG:4326, e.g. Copernicus GLO-30) that size is
+  in degrees, so first derivatives came out ~1e5 times too large and second
+  derivatives ~1e10 times too large, with no warning, although the
+  `z_factor` documentation said geographic rasters got automatic metric cell
+  sizes. No `z_factor` can compensate, because p, q scale with 1/cell and
+  r, s, t with 1/cell². Curvature now uses the same per-row metric `(dx, dy)`
+  as slope/aspect/hillshade on geographic CRSs, in both the batch and the
+  streaming path, and on projected grids divides x derivatives by the pixel
+  width, y derivatives by the pixel height and the twist term by dx·dy.
+  **Values change** for geographic DEMs (from nonsense to metric 1/m) and
+  for rectangular cells; square projected grids give bit-identical output.
+  A DEM with no CRS whose transform looks like degrees now gets the same
+  stderr warning slope prints. Evidence: new tests in `terrain::curvature`
+  (a bowl at 45°S gave -2,000,000 1/m and now gives -2.4e-4 1/m, matching
+  `-(1/dx² + 1/dy²)` to 1e-9; dx = 10, dy = 20 m gave -0.02 instead of
+  -0.0125; a saddle checks the dx·dy twist term) for both Evans-Young and
+  Zevenbergen-Thorne, and a streaming-vs-batch test on an EPSG:4326 DEM in
+  `tests/streaming_geographic_reg1.rs`.
+
+- `imagery::mad` and `imagery::ir_mad` (CLI `imagery ir-mad`) projected the
+  MAD variates from the raw band values instead of the mean-centred ones
+  (Nielsen et al. 1998; Nielsen 2007). The means were used only to build the
+  covariances, so every MAD_i carried the constant a_i·μ1 − b_i·μ2 and the
+  IR-MAD chi-square test, which assumes zero-mean MADs, saw an inflated T²
+  at every pixel. Any gain or offset between the two dates made it worse:
+  in a no-change scene with a per-band offset of 0.5 (less than 1 % of the
+  signal) the first-pass mean no-change weight was 0.03 instead of the 0.5
+  that χ²(B) gives, and with `T2 = 1.2·T1 + 30` every weight was 0 and the
+  run failed with "MAD: total weight ≈ 0". The MADs are now
+  `a_iᵀ(x − μ1) − b_iᵀ(y − μ2)`, centred on the (weighted, for IR-MAD) means
+  of the CCA, which makes them invariant to a per-band gain/offset between
+  dates as the method intends. **Values change**: the MAD rasters lose their
+  constant bias (zero mean, variance 2(1 − ρ_i)) and the IR-MAD weights and
+  canonical correlations change wherever the dates were not already
+  identical; the canonical correlations of one-shot MAD do not change.
+  Evidence: new tests in `imagery::mad` (zero-mean MADs with variance
+  2(1 − ρ) under an offset, first-pass mean weight 0.45–0.55 under offsets
+  of 0.5 and 30, and a gain-plus-offset scene with 25 % change that used to
+  error and now separates changed from unchanged pixels).
+
+- `hydrology::sediment_connectivity` (CLI `hydrology sediment-connectivity`)
+  took the upslope contributing area A of Borselli et al. (2008) as
+  `flow_acc × cell²`, but SurtGIS's `flow_accumulation` counts only the cells
+  upstream of a cell (0 at a headwater). Every headwater cell that was not a
+  channel therefore got D_up = 0, IC = log10(0) = -inf, which the output clamp
+  turned silently into **-10**; every other cell's area was one cell short.
+  A now includes the cell itself, `(flow_acc + 1) × cell²`, the same
+  convention as TWI, SPI and chi. **Values change**: headwater cells get a
+  finite IC instead of -10 (on a 10 m, 10° hillslope four cells above the
+  channel: -2.12 instead of -10), and cells with small accumulation rise by
+  up to log10(2)/2 ≈ 0.15 (acc = 1); the shift fades as accumulation grows.
+  Stream cells and the stream threshold are unchanged. The `--flow-acc` help
+  and the API docs now state the convention: pass an upstream-only count, not
+  an accumulation that already includes the cell. Evidence: new unit tests
+  build the flow accumulation with `flow_accumulation` and match a hand
+  computation of Borselli's IC to 1e-9 on every hillslope cell (they gave -10
+  at the headwater before the fix).
+
+- `hydrology::flow_accumulation_tfga` (Python
+  `flow_accumulation_tfga_compute`, GUI "Flow Accumulation (TFGA)") split each facet's flow between its two
+  bounding neighbours the wrong way round: the neighbour farther from the
+  facet's downslope direction received the larger share. The code compared
+  the gradient with the lower angle of the facet, which is always the second
+  neighbour, and gave that closeness to the first. On a plane falling due
+  east no flow reached the east neighbour (half went to NE, half to SE); on a
+  plane falling at 10 deg from east toward south-east, E got 0.222 and SE
+  0.778. The split now follows the documented rule and D-infinity
+  (Tarboton, 1997): each neighbour's share falls linearly with its angular
+  distance from the gradient, so at 10 deg E gets 35/45 = 0.778 and SE 0.222,
+  and a gradient aligned with a cardinal or diagonal neighbour sends all of
+  the facet's flow to that neighbour. Totals per cell are unchanged (the
+  shares still sum to one). **Values change** for every result on sloped
+  terrain: accumulation concentrates along the steepest descent instead of
+  spreading sideways. Evidence: new unit tests on planar 3x3 neighbourhoods
+  (10, 35, 100 and 330 deg; eight aligned directions; shares sum to one every
+  7.5 deg) and a due-east plane whose row accumulates 0, 1, 2, ... (the old
+  code gave 2 at column 1).
+
+- `hydrology::breach_depressions` (CLI `hydrology breach`, Python
+  `breach_depressions`, GUI "Breach depressions") did not breach a depression
+  whose least-cost outlet was the raster border at a higher elevation than
+  the pit, which is the usual case for a closed depression. The channel was
+  interpolated from the pit up towards the border elevation, so it rose
+  away from the pit: the pit kept no lower neighbour, and the border cell
+  was cut down part of the way for no hydrological reason. With the CLI
+  default (`--fill-remaining` off) the DEM was modified but the pit was not
+  drained. With the library, Python and GUI default (`fill_remaining` on)
+  the final Priority-Flood then filled the depression up to the lowered
+  border cell, so the result was a fill, not a breach. The channel to a
+  border outlet now descends strictly from the pit to the edge (Lindsay,
+  2016): every channel cell, border cell included, is set just below the
+  pit, 1e-5 lower per cell. Channels towards an interior cell lower than the
+  pit are unchanged. **Values change** for every depression breached to the
+  border: channel cells drop below the pit elevation and the depression is
+  no longer filled. Evidence: on the module's 7x7 test DEM (pit 3, rims 7
+  and 8, border 9) the old code set the channel to 4.5, 6.0 and 7.5 and,
+  with defaults, raised the pit to 7.50003; now the pit stays at 3 and
+  drains to the edge through three cells below 3. New tests check the
+  descending path with and without `fill_remaining`, the unchanged ramp
+  towards a lower interior cell, and that a pit next to a lower border cell
+  is left untouched.
+
+- `hydrology::isobasins` (GUI tool "Isobasins") did not produce
+  approximately equal-area sub-basins. Pour points were taken only where the
+  accumulation was an exact multiple of the target and were processed in
+  row-major order, so a downstream pour point scanned first swallowed every
+  basin upstream of it; cells below the last pour point, including the
+  outlet, were left as nodata (0). The result depended on how the raster was
+  oriented: a 1x20 channel with a 5-cell target gave basins of 6, 5 and 5
+  cells (plus 4 unassigned) flowing east, and a single 16-cell basin (plus 4
+  unassigned) when mirrored to flow west. It now sweeps the D8 network
+  downstream and cuts a basin when the unassigned upstream area reaches the
+  target, cutting a tributary at its mouth first when that is closer to the
+  target; basin sizes are below twice the target, every cell that drains is
+  assigned, and the area next to an outlet forms its own smaller basin.
+  **Values change**: basin IDs and boundaries differ for most inputs. The
+  `flow_acc` argument is now only a validity mask (non-finite cells are
+  excluded). Evidence: new tests check that the mirrored 1x20 channel gives
+  four 5-cell basins in both directions, that all eight rotations/mirrors of
+  a 9x9 grid give nine 9-cell basins (before: one 81-cell basin, since no
+  accumulation was an exact multiple of the target), and that a DEM run
+  through fill, flow direction and accumulation labels every valid cell.
+
 ## [1.10.9] - 2026-12-15
 
 Fixes from country-scale zonal work over Chile: MODIS sinusoidal tiles,

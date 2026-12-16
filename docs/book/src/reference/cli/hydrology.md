@@ -493,7 +493,7 @@ Options:
       --slope <SLOPE>                Slope raster (radians)
   -v, --verbose                      Verbose output
       --compress                     Compress output GeoTIFFs (deflate)
-      --flow-acc <FLOW_ACC>          Flow accumulation raster
+      --flow-acc <FLOW_ACC>          Flow accumulation raster: upstream cell count excluding the cell itself, as written by `hydrology flow-accumulation` (0 at headwaters). Contributing area = (flow_acc + 1) x cell area
       --flow-dir <FLOW_DIR>          D8 flow direction raster
       --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
       --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM

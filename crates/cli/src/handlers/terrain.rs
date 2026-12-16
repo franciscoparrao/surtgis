@@ -855,7 +855,8 @@ pub fn handle(
                 WindExposureParams {
                     radius,
                     directions: 8,
-                    wind_direction: Some(direction.to_radians()),
+                    // Degrees from north, as `WindExposureParams` expects.
+                    wind_direction: Some(direction),
                     wind_window: 45.0,
                 },
             )

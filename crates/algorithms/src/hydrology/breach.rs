@@ -7,8 +7,13 @@
 //! Algorithm (least-cost breaching):
 //! 1. Identify all pit cells (cells with no downslope D8 neighbor)
 //! 2. For each pit, use Dijkstra's algorithm to find the least-cost
-//!    path to a cell that is lower than the pit
-//! 3. Carve the path by lowering cells along it to create a gradient
+//!    path to an outlet: a cell lower than the pit, or a border cell
+//! 3. Carve the path by lowering cells along it so that elevation
+//!    decreases strictly from the pit to the outlet. Towards a lower
+//!    cell the channel is a linear ramp; towards a border cell that is
+//!    not lower than the pit, the channel (border cell included) is set
+//!    just below the pit, dropping by a small decrement per cell, so
+//!    the pit drains off the edge of the grid
 //!
 //! Reference:
 //! Lindsay, J.B. (2016). Efficient hybrid breaching-filling sink removal
@@ -20,6 +25,11 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use surtgis_core::Result;
 use surtgis_core::raster::Raster;
+
+/// Elevation drop per cell along a breach channel that ends at a border
+/// cell not lower than the pit. Same magnitude as the Priority-Flood
+/// epsilon used by `fill_remaining`.
+const BREACH_DECREMENT: f64 = 1e-5;
 
 // Row-major scan order (not D8-code order): preserves the historical
 // tie-breaking of breach path selection. See `d8` module docs.
@@ -88,8 +98,10 @@ impl Ord for BreachCell {
 
 /// Breach depressions in a DEM.
 ///
-/// Carves channels from pit cells toward lower terrain using
-/// least-cost paths. Preserves more of the original DEM than filling.
+/// Carves channels from pit cells toward lower terrain or the grid edge
+/// using least-cost paths, lowering every channel cell so that the pit
+/// drains along a strictly descending D8 path. Preserves more of the
+/// original DEM than filling.
 ///
 /// # Arguments
 /// * `dem` - Input DEM raster
@@ -244,7 +256,8 @@ pub fn breach_depressions(dem: &Raster<f64>, params: BreachParams) -> Result<Ras
             }
             path.reverse();
 
-            // Carve: enforce decreasing elevation along path from pit to target
+            // Carve: enforce strictly decreasing elevation along the path
+            // from the pit to the outlet, so the pit drains (Lindsay 2016).
             let target_elev = output[(target / cols, target % cols)];
             let n_steps = path.len();
 
@@ -253,9 +266,20 @@ pub fn breach_depressions(dem: &Raster<f64>, params: BreachParams) -> Result<Ras
                     let r = idx / cols;
                     let c = idx % cols;
 
-                    // Linear interpolation between pit elevation and target elevation
-                    let frac = (step + 1) as f64 / (n_steps + 1) as f64;
-                    let target_z = pit_elev + frac * (target_elev - pit_elev);
+                    let target_z = if target_elev < pit_elev {
+                        // Outlet lower than the pit: linear ramp from the pit
+                        // down to it (the target itself is never lowered).
+                        let frac = (step + 1) as f64 / (n_steps + 1) as f64;
+                        pit_elev + frac * (target_elev - pit_elev)
+                    } else {
+                        // Border outlet at or above the pit: the channel
+                        // must descend below the pit all the way to the
+                        // edge, where flow leaves the grid. Every
+                        // intermediate path cell is >= pit_elev (otherwise
+                        // the search would have stopped there), so this
+                        // yields a strictly decreasing profile.
+                        pit_elev - (step + 1) as f64 * BREACH_DECREMENT
+                    };
 
                     // Only lower, never raise
                     if output[(r, c)] > target_z {
@@ -476,6 +500,147 @@ mod tests {
                     orig,
                     res
                 );
+            }
+        }
+    }
+    /// Follow the steepest D8 descent from `(row, col)` and return true if
+    /// it reaches the raster border through strictly decreasing elevations.
+    fn drains_to_border(r: &Raster<f64>, mut row: usize, mut col: usize) -> bool {
+        let (rows, cols) = r.shape();
+        loop {
+            if row == 0 || col == 0 || row == rows - 1 || col == cols - 1 {
+                return true;
+            }
+            let z = r.get(row, col).unwrap();
+            let mut best: Option<(usize, usize, f64)> = None;
+            for &(dr, dc) in &D8_OFFSETS {
+                let nr = (row as isize + dr) as usize;
+                let nc = (col as isize + dc) as usize;
+                let nz = r.get(nr, nc).unwrap();
+                if nz < z && best.is_none_or(|(_, _, bz)| nz < bz) {
+                    best = Some((nr, nc, nz));
+                }
+            }
+            match best {
+                Some((nr, nc, _)) => {
+                    row = nr;
+                    col = nc;
+                }
+                None => return false,
+            }
+        }
+    }
+
+    #[test]
+    fn test_breach_without_fill_drains_pit_to_border() {
+        // Closed depression: the only outlet is the border, which is higher
+        // than the pit. The breach channel must descend from the pit to the
+        // edge (Lindsay 2016), not ramp up towards the border elevation.
+        let dem = create_dem_with_sink();
+        let result = breach_depressions(
+            &dem,
+            BreachParams {
+                fill_remaining: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert!(
+            drains_to_border(&result, 3, 3),
+            "pit (3,3) must have a strictly descending D8 path to the border after breaching"
+        );
+        // The pit itself is not modified.
+        assert_eq!(result.get(3, 3).unwrap(), 3.0);
+        // Every carved cell lies below the pit elevation.
+        let (rows, cols) = dem.shape();
+        let mut carved = 0;
+        for row in 0..rows {
+            for col in 0..cols {
+                let o = dem.get(row, col).unwrap();
+                let v = result.get(row, col).unwrap();
+                if v != o {
+                    carved += 1;
+                    assert!(v < 3.0, "carved cell ({row},{col}) = {v} not below the pit");
+                }
+            }
+        }
+        // Shortest breach: ring 7, ring 8 and the border cell.
+        assert_eq!(carved, 3, "breach channel should be 3 cells long");
+    }
+
+    #[test]
+    fn test_breach_default_breaches_instead_of_filling() {
+        // With fill_remaining=true the pit must be drained by the channel,
+        // so the final fill has nothing left to raise at the pit.
+        let dem = create_dem_with_sink();
+        let result = breach_depressions(&dem, BreachParams::default()).unwrap();
+        let pit = result.get(3, 3).unwrap();
+        assert!(
+            pit <= 3.0 + 1e-9,
+            "pit was raised to {pit}: the depression was filled, not breached"
+        );
+        assert!(drains_to_border(&result, 3, 3));
+    }
+
+    #[test]
+    fn test_breach_to_lower_interior_cell_keeps_ramp() {
+        // Pit at (2,2) = 5 behind a rim of 8; a lower interior basin at
+        // (2,4) = 1 drained to the border. The channel ramps down from the
+        // pit to the lower cell, which stays untouched.
+        let mut dem = Raster::new(5, 7);
+        dem.set_transform(GeoTransform::new(0.0, 5.0, 1.0, -1.0));
+        let values = [
+            [9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0],
+            [9.0, 8.0, 8.0, 8.0, 8.0, 8.0, 9.0],
+            [9.0, 8.0, 5.0, 8.0, 1.0, 0.5, 0.0],
+            [9.0, 8.0, 8.0, 8.0, 8.0, 8.0, 9.0],
+            [9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0],
+        ];
+        for (r, row) in values.iter().enumerate() {
+            for (c, &v) in row.iter().enumerate() {
+                dem.set(r, c, v).unwrap();
+            }
+        }
+        let result = breach_depressions(
+            &dem,
+            BreachParams {
+                fill_remaining: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // The path is [(2,3), (2,4)]: the rim cell gets the first of two
+        // equal steps from the pit (5) to the target (1): 5 - 4/3.
+        assert!((result.get(2, 3).unwrap() - (5.0 - 4.0 / 3.0)).abs() < 1e-12);
+        assert_eq!(result.get(2, 4).unwrap(), 1.0);
+        assert_eq!(result.get(2, 2).unwrap(), 5.0);
+        assert!(drains_to_border(&result, 2, 2));
+    }
+
+    #[test]
+    fn test_breach_to_lower_border_cell_keeps_ramp() {
+        // Pit at (1,1) = 5 next to a border cell (1,0) = 2 that is already
+        // lower than the pit: nothing needs carving.
+        let mut dem = Raster::new(3, 3);
+        dem.set_transform(GeoTransform::new(0.0, 3.0, 1.0, -1.0));
+        let values = [[9.0, 9.0, 9.0], [2.0, 5.0, 9.0], [9.0, 9.0, 9.0]];
+        for (r, row) in values.iter().enumerate() {
+            for (c, &v) in row.iter().enumerate() {
+                dem.set(r, c, v).unwrap();
+            }
+        }
+        let result = breach_depressions(
+            &dem,
+            BreachParams {
+                fill_remaining: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for r in 0..3 {
+            for c in 0..3 {
+                assert_eq!(result.get(r, c).unwrap(), values[r][c]);
             }
         }
     }

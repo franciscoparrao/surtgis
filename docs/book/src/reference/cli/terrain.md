@@ -1317,7 +1317,7 @@ Options:
       --compress
           Compress output GeoTIFFs (deflate)
       --curv-threshold <CURV_THRESHOLD>
-          Profile curvature threshold for linear vs convex/concave [default: 0.1]
+          Profile curvature threshold in degrees per metre (deg/m) for linear vs convex/concave (Pennock et al. 1987) [default: 0.1]
       --streaming
           Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
       --max-memory <MAX_MEMORY>

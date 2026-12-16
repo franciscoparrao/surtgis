@@ -727,7 +727,11 @@ fn mrvbf_compute<'py>(
     Ok((raster_to_numpy(py, mrvbf), raster_to_numpy(py, mrrtf)))
 }
 
-/// Compute VRM (Vector Ruggedness Measure).
+/// Compute VRM (Vector Ruggedness Measure, Sappington et al. 2007).
+///
+/// `cell_size` is the grid spacing in the same units as the elevations
+/// (e.g. metres); the normals are built from the true slope angle, so the
+/// result depends on it. `radius` is the window radius in cells.
 #[pyfunction]
 #[pyo3(signature = (dem, cell_size=1.0, radius=1))]
 fn vrm_compute<'py>(
@@ -1035,6 +1039,9 @@ fn ndwi_compute<'py>(
 }
 
 /// Compute SAVI from NIR and Red bands.
+///
+/// Bands must be surface reflectance on a 0-1 scale (not integer DN such as
+/// Sentinel-2 L2A x 10000): the index's additive constant assumes it.
 #[pyfunction]
 #[pyo3(signature = (nir, red, l_factor=0.5))]
 fn savi_compute<'py>(
@@ -1097,6 +1104,9 @@ fn nbr_compute<'py>(
 }
 
 /// Compute EVI (Enhanced Vegetation Index) from NIR, Red, and Blue bands.
+///
+/// Bands must be surface reflectance on a 0-1 scale (not integer DN such as
+/// Sentinel-2 L2A x 10000): the index's additive constant assumes it.
 #[pyfunction]
 #[pyo3(signature = (nir, red, blue, g=2.5, c1=6.0, c2=7.5, l=1.0))]
 fn evi_compute<'py>(
@@ -1243,6 +1253,9 @@ fn ndmi_compute<'py>(
 }
 
 /// Compute MSAVI (Modified Soil-Adjusted Vegetation Index) from NIR and Red bands.
+///
+/// Bands must be surface reflectance on a 0-1 scale (not integer DN such as
+/// Sentinel-2 L2A x 10000): the index's additive constant assumes it.
 #[pyfunction]
 fn msavi_compute<'py>(
     py: Python<'py>,
@@ -1258,6 +1271,9 @@ fn msavi_compute<'py>(
 }
 
 /// Compute EVI2 (Two-band Enhanced Vegetation Index) from NIR and Red bands.
+///
+/// Bands must be surface reflectance on a 0-1 scale (not integer DN such as
+/// Sentinel-2 L2A x 10000): the index's additive constant assumes it.
 #[pyfunction]
 fn evi2_compute<'py>(
     py: Python<'py>,

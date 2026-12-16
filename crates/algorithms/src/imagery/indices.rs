@@ -186,6 +186,13 @@ impl Default for SaviParams {
 ///
 /// Minimizes soil brightness influences on vegetation indices.
 ///
+/// # Units
+/// Bands must be surface reflectance on a 0-1 scale. The additive
+/// constant L is only valid on that scale: on integer DN (for
+/// example Sentinel-2 L2A x 10000) the result is wrong without any error.
+/// Convert first (`dn_to_reflectance_s2`, `dn_to_surface_reflectance_landsat_c2`
+/// or the STAC `raster:bands` scale/offset).
+///
 /// # Arguments
 /// * `nir` - Near-infrared band
 /// * `red` - Red band
@@ -268,6 +275,13 @@ impl Default for EviParams {
 ///
 /// More sensitive than NDVI in high biomass areas and reduces
 /// atmospheric and soil noise.
+///
+/// # Units
+/// Bands must be surface reflectance on a 0-1 scale. The additive
+/// constant L is only valid on that scale: on integer DN (for
+/// example Sentinel-2 L2A x 10000) the result is wrong without any error.
+/// Convert first (`dn_to_reflectance_s2`, `dn_to_surface_reflectance_landsat_c2`
+/// or the STAC `raster:bands` scale/offset).
 ///
 /// # Arguments
 /// * `nir` - Near-infrared band
@@ -533,6 +547,13 @@ pub fn ndmi(nir: &Raster<f64>, swir: &Raster<f64>) -> Result<Raster<f64>> {
 /// Self-adjusting soil brightness correction factor, eliminating the need
 /// to manually specify the L parameter as in SAVI.
 ///
+/// # Units
+/// Bands must be surface reflectance on a 0-1 scale. The additive
+/// constant `+ 1` is only valid on that scale: on integer DN (for
+/// example Sentinel-2 L2A x 10000) the result is wrong without any error.
+/// Convert first (`dn_to_reflectance_s2`, `dn_to_surface_reflectance_landsat_c2`
+/// or the STAC `raster:bands` scale/offset).
+///
 /// # Arguments
 /// * `nir` - Near-infrared band
 /// * `red` - Red band
@@ -576,6 +597,13 @@ pub fn msavi(nir: &Raster<f64>, red: &Raster<f64>) -> Result<Raster<f64>> {
 ///
 /// Approximation of EVI that does not require the blue band.
 /// Useful when only NIR and Red bands are available.
+///
+/// # Units
+/// Bands must be surface reflectance on a 0-1 scale. The additive
+/// constant `+ 1` is only valid on that scale: on integer DN (for
+/// example Sentinel-2 L2A x 10000) the result is wrong without any error.
+/// Convert first (`dn_to_reflectance_s2`, `dn_to_surface_reflectance_landsat_c2`
+/// or the STAC `raster:bands` scale/offset).
 ///
 /// # Arguments
 /// * `nir` - Near-infrared band

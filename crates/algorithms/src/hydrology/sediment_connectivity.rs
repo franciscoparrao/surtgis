@@ -12,7 +12,12 @@
 //! D_dn = sum(d_i / (W_i * S_i))  along D8 path to channel
 //!
 //! where W is the weighting factor (e.g., C-factor or NDVI-based),
-//! S is the slope gradient (sin), and A is the upslope contributing area.
+//! S is the slope gradient (sin), and A is the upslope contributing area
+//! in m², which includes the cell itself (Borselli et al. 2008), so it is
+//! never smaller than one cell area. The `flow_acc` input follows the
+//! SurtGIS convention of [`flow_accumulation`](super::flow_accumulation):
+//! the count of cells strictly upstream (0 at a headwater cell), so
+//! A = (flow_acc + 1) · cell_size², as in TWI, SPI and chi.
 //!
 //! Reference:
 //! Borselli, L., Cassi, P., & Torri, D. (2008). Prolegomena to sediment
@@ -93,7 +98,11 @@ where
 ///
 /// # Arguments
 /// * `slope` - Slope raster in radians
-/// * `flow_acc` - Flow accumulation raster (cell count)
+/// * `flow_acc` - Flow accumulation raster: count of upstream cells,
+///   excluding the cell itself, as produced by
+///   [`flow_accumulation`](super::flow_accumulation) (0 at headwaters).
+///   The contributing area is taken as `(flow_acc + 1) * cell_size^2`.
+///   `stream_threshold` is compared with `flow_acc` as given.
 /// * `flow_dir` - D8 flow direction raster (1=E, 2=NE, ..., 8=SE, 0=pit)
 /// * `params` - Parameters (stream threshold)
 /// * `weight` - Optional weighting raster (e.g., C-factor). If None, W=1.0 everywhere.
@@ -259,8 +268,12 @@ pub fn sediment_connectivity(
 
             let sin_s = s.sin().max(MIN_SLOPE);
 
-            // D_up = W * S * sqrt(A * cell_size^2)
-            let a_up = (acc * cell_size * cell_size).sqrt();
+            // D_up = W * S * sqrt(A), with A the contributing area in m²
+            // including the cell itself: `flow_acc` counts only upstream
+            // cells (0 at a headwater), so A = (acc + 1) * cell_size².
+            // Without the +1 a headwater cell had D_up = 0 and
+            // IC = log10(0) = -inf, silently clamped to -10.
+            let a_up = ((acc + 1.0) * cell_size * cell_size).sqrt();
             let d_up = w * sin_s * a_up;
 
             if dn < 1e-10 {
@@ -377,6 +390,72 @@ mod tests {
             "Stream cell should have high IC (D_dn≈0), got {}",
             ic
         );
+    }
+
+    /// 1-D hillslope (one column, 10 m cells, 10 deg, flowing south)
+    /// with the flow accumulation produced by SurtGIS's own
+    /// `flow_accumulation` (upstream cell count, 0 at the headwater).
+    fn hillslope_column(rows: usize) -> (Raster<f64>, Raster<f64>, Raster<u8>) {
+        let gt = GeoTransform::new(0.0, rows as f64 * 10.0, 10.0, -10.0);
+        let mut slope = Raster::filled(rows, 1, 10.0_f64.to_radians());
+        slope.set_transform(gt);
+        let mut fdir = Raster::<u8>::filled(rows, 1, 7);
+        fdir.set(rows - 1, 0, 0).unwrap();
+        fdir.set_transform(gt);
+        let facc = crate::hydrology::flow_accumulation(&fdir).unwrap();
+        (slope, facc, fdir)
+    }
+
+    /// Borselli et al. (2008) IC for the hillslope above with W = 1:
+    /// A includes the cell itself, so A = (acc + 1) * cell^2.
+    fn expected_ic(acc: f64, steps_to_channel: usize) -> f64 {
+        let sin_s = 10.0_f64.to_radians().sin();
+        let d_up = sin_s * ((acc + 1.0) * 100.0).sqrt();
+        let d_dn = steps_to_channel as f64 * 10.0 / sin_s;
+        (d_up / d_dn).log10()
+    }
+
+    #[test]
+    fn test_headwater_cell_has_finite_ic_not_clamp_sentinel() {
+        // Channel = bottom cell (acc = 4 with 5 rows); threshold 4.
+        let rows = 5;
+        let (slope, facc, fdir) = hillslope_column(rows);
+        assert_eq!(facc.get(0, 0).unwrap(), 0.0, "headwater acc is 0");
+        let params = SedimentConnectivityParams {
+            stream_threshold: 4.0,
+        };
+        let ic = sediment_connectivity(&slope, &facc, &fdir, params, None).unwrap();
+        let top = ic.get(0, 0).unwrap();
+        assert!(
+            top > -10.0,
+            "headwater IC must not be the -10 clamp sentinel, got {top}"
+        );
+        let want = expected_ic(0.0, 4);
+        assert!((top - want).abs() < 1e-9, "headwater IC {top} vs {want}");
+    }
+
+    #[test]
+    fn test_contributing_area_includes_the_cell_itself() {
+        let rows = 5;
+        let (slope, facc, fdir) = hillslope_column(rows);
+        let params = SedimentConnectivityParams {
+            stream_threshold: 4.0,
+        };
+        let ic = sediment_connectivity(&slope, &facc, &fdir, params, None).unwrap();
+        for row in 0..rows - 1 {
+            let acc = facc.get(row, 0).unwrap();
+            assert_eq!(acc, row as f64);
+            let got = ic.get(row, 0).unwrap();
+            let want = expected_ic(acc, rows - 1 - row);
+            assert!(
+                (got - want).abs() < 1e-9,
+                "row {row}: IC {got} vs Borselli {want}"
+            );
+        }
+        // IC rises monotonically toward the channel on a uniform slope.
+        for row in 1..rows - 1 {
+            assert!(ic.get(row, 0).unwrap() > ic.get(row - 1, 0).unwrap());
+        }
     }
 
     #[test]

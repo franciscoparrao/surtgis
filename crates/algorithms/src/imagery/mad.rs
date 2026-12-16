@@ -14,9 +14,10 @@
 //! ## Algorithm sketch
 //!
 //! Given two `B`-band rasters `T1, T2` of the same scene at two
-//! times, we look for the linear combinations
+//! times, we look for the linear combinations of the mean-centred
+//! bands
 //!
-//!   U_i = a_iᵀ T1,    V_i = b_iᵀ T2
+//!   U_i = a_iᵀ (T1 − μ1),    V_i = b_iᵀ (T2 − μ2)
 //!
 //! that are *maximally correlated* across the two dates — this is
 //! the canonical correlation analysis (CCA) problem. The MAD
@@ -27,9 +28,12 @@
 //! Because U_i, V_i are the components of maximum agreement, the
 //! MAD_i isolate the parts of the spectrum that *changed*. The
 //! first MAD typically dominates the change signal, with
-//! decreasing magnitude as `i` grows. Each MAD_i has variance
-//! `2·(1 − ρ_i)` where `ρ_i` is the i-th canonical correlation
-//! returned alongside the rasters.
+//! decreasing magnitude as `i` grows. Each MAD_i has zero mean and
+//! variance `2·(1 − ρ_i)` where `ρ_i` is the i-th canonical correlation
+//! returned alongside the rasters. Centring makes the MADs invariant to
+//! a per-band gain/offset between the dates (e.g. an atmospheric or
+//! calibration shift). In IR-MAD, `μ1, μ2` are the weighted means of the
+//! last iteration, so the MADs have zero *weighted* mean.
 //!
 //! IR-MAD (Nielsen 2007) refines this by iteratively re-estimating
 //! the joint covariance over pixels weighted by `1 − F_χ²(T², B)`,
@@ -122,8 +126,9 @@ pub fn mad(t1: &[&Raster<f64>], t2: &[&Raster<f64>]) -> Result<MadResult> {
         return Err(Error::Algorithm("MAD: need ≥2 valid pixels".into()));
     }
     let weights: Option<&[f64]> = None;
-    let (a, b_vec, rhos) = solve_cca(t1, t2, &valid_mask, weights, 0.0, b)?;
-    let mad_rasters = project_mad(t1, t2, &a, &b_vec, rows, cols, b, &valid_mask)?;
+    let cca = solve_cca(t1, t2, &valid_mask, weights, 0.0, b)?;
+    let mad_rasters = project_mad(t1, t2, &cca, rows, cols, b, &valid_mask)?;
+    let rhos = cca.rhos;
     Ok(MadResult {
         mad: mad_rasters,
         correlations: rhos,
@@ -148,9 +153,7 @@ pub fn ir_mad(
 
     let mut weights: Vec<f64> = vec![1.0; n_px];
     let mut prev_rhos: Vec<f64> = vec![0.0; b];
-    let mut a = vec![0.0; b * b];
-    let mut bv = vec![0.0; b * b];
-    let mut rhos = vec![0.0; b];
+    let mut cca = Cca::default();
     let mut n_iter = 0;
 
     // t1/t2 don't change across iterations, so their flat slices are
@@ -160,7 +163,7 @@ pub fn ir_mad(
 
     for it in 1..=params.max_iter {
         n_iter = it;
-        let (na, nb, nr) = solve_cca(
+        cca = solve_cca(
             t1,
             t2,
             &valid_mask,
@@ -168,12 +171,22 @@ pub fn ir_mad(
             params.regularisation,
             b,
         )?;
-        a = na;
-        bv = nb;
-        rhos = nr;
+        let Cca {
+            a,
+            b: bv,
+            rhos,
+            mu_x,
+            mu_y,
+        } = &cca;
 
-        // Compute MAD variates per valid pixel for the χ² weight.
-        // MAD_i variance = 2·(1 − ρ_i); standardise by that. Each pixel's
+        // Compute MAD variates per valid pixel for the χ² weight. The
+        // bands are centred on the current weighted means first
+        // (Nielsen 2007): the χ²(B) no-change law holds only for
+        // zero-mean MADs, and an uncentred projection would add the
+        // constant a_iᵀμx − b_iᵀμy to every pixel's MAD_i, inflating T²
+        // (and collapsing every weight to 0 when the dates differ by a
+        // radiometric offset). MAD_i variance = 2·(1 − ρ_i); standardise
+        // by that. Each pixel's
         // weight is independent of every other pixel's (no reduction), so
         // rows are handed out to rayon straight into their slice of the
         // output buffer — same `par_chunks_mut` harness as `par_map_rows`.
@@ -192,8 +205,8 @@ pub fn ir_mad(
                         let mut u = 0.0;
                         let mut v = 0.0;
                         for k in 0..b {
-                            u += a[i * b + k] * t1_data[k][p];
-                            v += bv[i * b + k] * t2_data[k][p];
+                            u += a[i * b + k] * (t1_data[k][p] - mu_x[k]);
+                            v += bv[i * b + k] * (t2_data[k][p] - mu_y[k]);
                         }
                         let mad_i = u - v;
                         let var = (2.0 * (1.0 - rhos[i])).max(1e-12);
@@ -205,6 +218,7 @@ pub fn ir_mad(
         weights = new_weights;
 
         // Convergence: max change in any canonical correlation.
+        let rhos = &cca.rhos;
         let max_delta = rhos
             .iter()
             .zip(prev_rhos.iter())
@@ -216,7 +230,7 @@ pub fn ir_mad(
         }
     }
 
-    let mad_rasters = project_mad(t1, t2, &a, &bv, rows, cols, b, &valid_mask)?;
+    let mad_rasters = project_mad(t1, t2, &cca, rows, cols, b, &valid_mask)?;
     // Pack weights as a raster.
     let mut w_data = vec![f64::NAN; n_px];
     for (i, &w) in weights.iter().enumerate() {
@@ -231,7 +245,7 @@ pub fn ir_mad(
 
     Ok(IrMadResult {
         mad: mad_rasters,
-        correlations: rhos,
+        correlations: cca.rhos,
         weights: w_ras,
         n_iter,
     })
@@ -291,11 +305,27 @@ fn build_valid_mask(
     Ok(mask)
 }
 
+/// Canonical solution of one CCA pass.
+#[derive(Debug, Default)]
+struct Cca {
+    /// `a[i*B + k]`: k-th coefficient of the i-th canonical vector for T1.
+    a: Vec<f64>,
+    /// `b[i*B + k]`: k-th coefficient of the i-th canonical vector for T2.
+    b: Vec<f64>,
+    /// Canonical correlations, ascending (MAD_1 = smallest ρ).
+    rhos: Vec<f64>,
+    /// (Weighted) per-band means of T1 the covariances were centred on.
+    mu_x: Vec<f64>,
+    /// (Weighted) per-band means of T2 the covariances were centred on.
+    mu_y: Vec<f64>,
+}
+
 /// Solve CCA on `(t1, t2)` over the `valid_mask` pixels with
 /// optional per-pixel weights and optional diagonal regularisation.
-/// Returns `(a_flat, b_flat, rhos)` where `a_flat[i*B + k]` is the
-/// k-th coefficient of the i-th canonical variate (and likewise for
-/// `b_flat`). Both are sorted in descending order of `(1 − ρ)`.
+/// Returns the canonical vectors (sorted in descending order of
+/// `(1 − ρ)`) together with the weighted means the covariances were
+/// centred on: the MAD variates must be projected from data centred on
+/// the same means (`MAD_i = a_iᵀ(x − μx) − b_iᵀ(y − μy)`).
 fn solve_cca(
     t1: &[&Raster<f64>],
     t2: &[&Raster<f64>],
@@ -303,7 +333,7 @@ fn solve_cca(
     weights: Option<&[f64]>,
     regularisation: f64,
     b: usize,
-) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>)> {
+) -> Result<Cca> {
     let (rows, cols) = t1[0].shape();
     let t1_data: Vec<&[f64]> = t1.iter().map(|r| band_slice(r)).collect::<Result<_>>()?;
     let t2_data: Vec<&[f64]> = t2.iter().map(|r| band_slice(r)).collect::<Result<_>>()?;
@@ -504,14 +534,22 @@ fn solve_cca(
             b_flat[j * b + k] = bv_col[k];
         }
     }
-    Ok((a_flat, b_flat, rhos))
+    Ok(Cca {
+        a: a_flat,
+        b: b_flat,
+        rhos,
+        mu_x,
+        mu_y,
+    })
 }
 
+/// Project the MAD variates `MAD_i = a_iᵀ(x − μx) − b_iᵀ(y − μy)` from
+/// band values centred on the CCA's means, so each MAD_i has zero
+/// (weighted) mean and variance `2·(1 − ρ_i)`.
 fn project_mad(
     t1: &[&Raster<f64>],
     t2: &[&Raster<f64>],
-    a: &[f64],
-    bv: &[f64],
+    cca: &Cca,
     rows: usize,
     cols: usize,
     b: usize,
@@ -520,6 +558,7 @@ fn project_mad(
     let n_px = rows * cols;
     let t1_data: Vec<&[f64]> = t1.iter().map(|r| band_slice(r)).collect::<Result<_>>()?;
     let t2_data: Vec<&[f64]> = t2.iter().map(|r| band_slice(r)).collect::<Result<_>>()?;
+    let (a, bv, mu_x, mu_y) = (&cca.a, &cca.b, &cca.mu_x, &cca.mu_y);
 
     // Each pixel's B MAD variates are independent of every other pixel's
     // (no reduction), so rows are handed out to rayon in parallel. Values
@@ -542,8 +581,8 @@ fn project_mad(
                     let mut u = 0.0;
                     let mut v = 0.0;
                     for k in 0..b {
-                        u += a[i * b + k] * t1_data[k][p];
-                        v += bv[i * b + k] * t2_data[k][p];
+                        u += a[i * b + k] * (t1_data[k][p] - mu_x[k]);
+                        v += bv[i * b + k] * (t2_data[k][p] - mu_y[k]);
                     }
                     out_row[col * b + i] = u - v;
                 }
@@ -953,6 +992,171 @@ mod tests {
             mean_w_out,
             mean_w_in
         );
+    }
+
+    /// Deterministic standard-normal generator (64-bit LCG + Box-Muller),
+    /// so the radiometric-offset tests need no `rand` dependency.
+    struct Gauss(u64);
+    impl Gauss {
+        fn uniform(&mut self) -> f64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((self.0 >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+        }
+        fn next(&mut self) -> f64 {
+            let u1 = self.uniform();
+            let u2 = self.uniform();
+            (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
+        }
+    }
+
+    /// Two dates of a `bands`-band, `n×n` scene: T1 has independent
+    /// N(mean_k, 10²) bands; T2 = gain·T1 + offset_k + N(0, 1) noise, plus
+    /// `+change` on band 0 inside the `changed` block (rows/cols 0..changed).
+    fn affine_pair(
+        n: usize,
+        gain: f64,
+        offsets: &[f64],
+        change: f64,
+        changed: usize,
+    ) -> (Vec<Raster<f64>>, Vec<Raster<f64>>) {
+        let bands = offsets.len();
+        let mut g = Gauss(0x5eed_1234_abcd_0042);
+        let mut t1 = Vec::new();
+        let mut t2 = Vec::new();
+        for k in 0..bands {
+            let mut r1 = Raster::new(n, n);
+            r1.set_transform(GeoTransform::new(0.0, n as f64, 1.0, -1.0));
+            let mut r2 = r1.clone();
+            for row in 0..n {
+                for col in 0..n {
+                    let x = 100.0 + 20.0 * k as f64 + 10.0 * g.next();
+                    let mut y = gain * x + offsets[k] + g.next();
+                    if k == 0 && row < changed && col < changed {
+                        y += change;
+                    }
+                    r1.set(row, col, x).unwrap();
+                    r2.set(row, col, y).unwrap();
+                }
+            }
+            t1.push(r1);
+            t2.push(r2);
+        }
+        (t1, t2)
+    }
+
+    fn mean_of(r: &Raster<f64>) -> f64 {
+        let v: Vec<f64> = r.data().iter().copied().filter(|x| x.is_finite()).collect();
+        v.iter().sum::<f64>() / v.len() as f64
+    }
+
+    #[test]
+    fn mad_variates_are_zero_mean_under_radiometric_offset() {
+        // No change, constant offset between dates: the MAD variates are
+        // differences of canonical variates of *mean-centred* data
+        // (Nielsen et al. 1998), so each one has zero mean and variance
+        // 2(1 - rho_i). Before the fix every MAD carried a_i'mu_x - b_i'mu_y.
+        let (t1, t2) = affine_pair(60, 1.0, &[0.5, 0.3, -0.4], 0.0, 0);
+        let r1: Vec<&Raster<f64>> = t1.iter().collect();
+        let r2: Vec<&Raster<f64>> = t2.iter().collect();
+        let res = mad(&r1, &r2).unwrap();
+        for (i, m) in res.mad.iter().enumerate() {
+            let mean = mean_of(m);
+            let var = m
+                .data()
+                .iter()
+                .map(|x| (x - mean) * (x - mean))
+                .sum::<f64>()
+                / (60.0 * 60.0);
+            let expected = 2.0 * (1.0 - res.correlations[i]);
+            assert!(
+                mean.abs() < 1e-9,
+                "MAD_{} mean should be 0, got {}",
+                i + 1,
+                mean
+            );
+            assert!(
+                (var - expected).abs() < 1e-6 * expected.max(1e-12),
+                "MAD_{} variance {} should equal 2(1-rho) = {}",
+                i + 1,
+                var,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn ir_mad_no_change_weights_are_uniform_pvalues_under_offset() {
+        // No change + per-band offset. On the first pass (unit weights)
+        // the MADs are standardised with their own variance 2(1 - rho_i),
+        // so T² ~ χ²(B) and the weights 1 - F(T²) are uniform p-values
+        // with mean ≈ 0.5. Before the fix the uncentred MADs inflated T²
+        // everywhere (mean weight 0.03 at offsets of < 1 % of the signal).
+        for offsets in [[0.5, 0.3, -0.4], [30.0, -12.0, 5.0]] {
+            let (t1, t2) = affine_pair(60, 1.0, &offsets, 0.0, 0);
+            let r1: Vec<&Raster<f64>> = t1.iter().collect();
+            let r2: Vec<&Raster<f64>> = t2.iter().collect();
+            let one_pass = IrMadParams {
+                max_iter: 1,
+                ..IrMadParams::default()
+            };
+            let res = ir_mad(&r1, &r2, one_pass).unwrap();
+            let w = mean_of(&res.weights);
+            assert!(
+                (0.45..=0.55).contains(&w),
+                "offsets {:?}: mean no-change weight should be ≈ 0.5, got {}",
+                offsets,
+                w
+            );
+
+            // Converged run: the MADs are centred on the final weighted
+            // means, so their weighted mean is 0 and, with no change,
+            // their plain mean is ≈ 0 too.
+            let res = ir_mad(&r1, &r2, IrMadParams::default()).unwrap();
+            for (i, m) in res.mad.iter().enumerate() {
+                let mean = mean_of(m);
+                let sd = (2.0 * (1.0 - res.correlations[i])).sqrt();
+                assert!(
+                    mean.abs() < 0.1 * sd,
+                    "offsets {:?}: MAD_{} mean {} not ≈ 0 (sd {})",
+                    offsets,
+                    i + 1,
+                    mean,
+                    sd
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ir_mad_gain_offset_with_change_does_not_collapse() {
+        // T2 = 1.2·T1 + 30 + noise, 25 % of pixels changed. MAD is
+        // invariant to affine radiometric changes, so IR-MAD must still
+        // separate the changed block. Before the fix every weight was 0
+        // at the first iteration and the next CCA failed with
+        // "total weight ≈ 0".
+        let (t1, t2) = affine_pair(60, 1.2, &[30.0, 30.0, 30.0], 25.0, 30);
+        let r1: Vec<&Raster<f64>> = t1.iter().collect();
+        let r2: Vec<&Raster<f64>> = t2.iter().collect();
+        let res = ir_mad(&r1, &r2, IrMadParams::default()).unwrap();
+        let (mut w_in, mut n_in, mut w_out, mut n_out) = (0.0, 0, 0.0, 0);
+        for row in 0..60 {
+            for col in 0..60 {
+                let w = res.weights.get(row, col).unwrap();
+                if row < 30 && col < 30 {
+                    w_in += w;
+                    n_in += 1;
+                } else {
+                    w_out += w;
+                    n_out += 1;
+                }
+            }
+        }
+        let (w_in, w_out) = (w_in / n_in as f64, w_out / n_out as f64);
+        assert!(w_out > 0.1, "unchanged mean weight {} collapsed", w_out);
+        assert!(w_in < 1e-3, "changed mean weight {} should be ≈ 0", w_in);
     }
 
     #[test]

@@ -211,22 +211,10 @@ fn handle_trend(
             // a local dated GeoTIFF stack — no STAC needed (SPEC_SURTGIS_
             // TEMPORAL_STREAMING.md §6: it runs over any CubeSource). RAM is
             // bounded by chunk_rows, not by the number of input rasters.
-            let n = rasters.len();
-            let time_ticks: Vec<i64> = match &times {
-                Some(t) => t
-                    .iter()
-                    .map(|&v| (v * 1_000_000.0).round() as i64)
-                    .collect(),
-                None => (0..n as i64).collect(),
-            };
             println!("Computing Theil-Sen trend (streaming reducer, chunked)...");
-            let cube =
-                surtgis_core::Cube::from_slices(time_ticks, vec!["value".to_string()], rasters)
-                    .map_err(|e| anyhow::anyhow!("{}", e))?;
-            let outputs = reduce_temporal(&cube, &TheilSenTrend, 256)
-                .map_err(|e| anyhow::anyhow!("{}", e))?;
+            let slope = theil_sen_streaming(rasters, times.as_deref())?;
             let slope_path = outdir.join("slope.tif");
-            write_result(&outputs[0], &slope_path, compress)?;
+            write_result(&slope, &slope_path, compress)?;
             println!("  slope (Theil-Sen) → {}", slope_path.display());
         }
         _ => anyhow::bail!(
@@ -237,6 +225,68 @@ fn handle_trend(
 
     done("Trend analysis", &outdir, start.elapsed());
     Ok(())
+}
+
+/// Integer cube ticks per unit of the user's `--times` (micro-units). The
+/// streaming `Cube` stores times as `i64`, so fractional times such as
+/// `2019.25` are scaled up before building the cube.
+const THEIL_SEN_TICKS_PER_UNIT: f64 = 1_000_000.0;
+
+/// Theil-Sen slope through the streaming `CubeSource` reducer, in value units
+/// per unit of `times` (the same units as `sens_slope_with_times`).
+///
+/// `times` are converted to integer ticks (`THEIL_SEN_TICKS_PER_UNIT` per
+/// unit) for the cube; the reducer's slope is per tick, so it is scaled back
+/// by the same factor. Since the Theil-Sen slope is a median of pairwise
+/// ratios, multiplying every time difference by a positive constant divides
+/// the median by that constant, so the rescale is exact apart from rounding
+/// each time to 1e-6 units.
+fn theil_sen_streaming(
+    rasters: Vec<surtgis_core::Raster<f64>>,
+    times: Option<&[f64]>,
+) -> Result<surtgis_core::Raster<f64>> {
+    let n = rasters.len();
+    let (time_ticks, scale): (Vec<i64>, f64) = match times {
+        Some(t) => {
+            if t.len() != n {
+                anyhow::bail!(
+                    "--times has {} values but {} input rasters were given",
+                    t.len(),
+                    n
+                );
+            }
+            let limit = i64::MAX as f64 / THEIL_SEN_TICKS_PER_UNIT / 2.0;
+            let mut ticks = Vec::with_capacity(n);
+            for &v in t {
+                if !v.is_finite() || v.abs() > limit {
+                    anyhow::bail!("--times value {} is not finite or too large", v);
+                }
+                ticks.push((v * THEIL_SEN_TICKS_PER_UNIT).round() as i64);
+            }
+            for (i, pair) in ticks.windows(2).enumerate() {
+                if pair[1] <= pair[0] {
+                    anyhow::bail!(
+                        "--times must be strictly increasing with steps of at least 1e-6 \
+                         (got {} then {})",
+                        t[i],
+                        t[i + 1]
+                    );
+                }
+            }
+            (ticks, THEIL_SEN_TICKS_PER_UNIT)
+        }
+        None => ((0..n as i64).collect(), 1.0),
+    };
+    let cube = surtgis_core::Cube::from_slices(time_ticks, vec!["value".to_string()], rasters)
+        .map_err(|e| anyhow::anyhow!("{}", e))?;
+    let mut outputs =
+        reduce_temporal(&cube, &TheilSenTrend, 256).map_err(|e| anyhow::anyhow!("{}", e))?;
+    let mut slope = outputs.swap_remove(0);
+    if scale != 1.0 {
+        // NaN (no-data / too few samples) stays NaN.
+        slope.data_mut().mapv_inplace(|v| v * scale);
+    }
+    Ok(slope)
 }
 
 fn handle_change(
@@ -368,4 +418,89 @@ fn handle_phenology(
 
     done("Phenology", &outdir, start.elapsed());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::Array2;
+    use surtgis_core::Raster;
+
+    /// A 3×4 stack whose pixel (r, c) follows `v = a + b·(t − t0)` with a
+    /// per-pixel rate `b`, plus one NaN pixel at one date.
+    fn stack(times: &[f64]) -> Vec<Raster<f64>> {
+        times
+            .iter()
+            .enumerate()
+            .map(|(k, &t)| {
+                let mut a = Array2::from_shape_fn((3, 4), |(r, c)| {
+                    let rate = 0.5 + r as f64 - 0.25 * c as f64;
+                    10.0 + rate * (t - times[0])
+                });
+                if k == 1 {
+                    a[[2, 3]] = f64::NAN;
+                }
+                Raster::from_array(a)
+            })
+            .collect()
+    }
+
+    fn assert_same(streaming: &Raster<f64>, in_memory: &Raster<f64>) {
+        for (s, m) in streaming.data().iter().zip(in_memory.data().iter()) {
+            if m.is_nan() {
+                assert!(s.is_nan(), "expected NaN, got {s}");
+            } else {
+                assert!(
+                    (s - m).abs() <= 1e-9 * m.abs().max(1.0),
+                    "theil-sen {s} != sens {m}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn theil_sen_matches_sens_with_fractional_year_times() {
+        let times = [2018.5, 2019.25, 2020.0, 2021.75, 2023.1];
+        let refs_owned = stack(&times);
+        let refs: Vec<&Raster<f64>> = refs_owned.iter().collect();
+        let sens = sens_slope_with_times(&refs, Some(&times)).unwrap();
+        let streaming = theil_sen_streaming(stack(&times), Some(&times)).unwrap();
+        assert_same(&streaming, &sens);
+        // Pixel (0, 0) has rate 0.5 units per year.
+        assert!((streaming.data()[[0, 0]] - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn theil_sen_matches_sens_with_epoch_like_times() {
+        // Large absolute times (Unix seconds) must not overflow the ticks.
+        let times = [1.6e9, 1.6e9 + 86_400.0, 1.6e9 + 3.0 * 86_400.0];
+        let refs_owned = stack(&times);
+        let refs: Vec<&Raster<f64>> = refs_owned.iter().collect();
+        let sens = sens_slope_with_times(&refs, Some(&times)).unwrap();
+        let streaming = theil_sen_streaming(stack(&times), Some(&times)).unwrap();
+        assert_same(&streaming, &sens);
+    }
+
+    #[test]
+    fn theil_sen_matches_sens_without_times() {
+        let idx = [0.0, 1.0, 2.0, 3.0];
+        let refs_owned = stack(&idx);
+        let refs: Vec<&Raster<f64>> = refs_owned.iter().collect();
+        let sens = sens_slope_with_times(&refs, None).unwrap();
+        let streaming = theil_sen_streaming(stack(&idx), None).unwrap();
+        assert_same(&streaming, &sens);
+    }
+
+    #[test]
+    fn theil_sen_rejects_times_closer_than_tick() {
+        let times = [2020.0, 2020.0000001, 2021.0];
+        let err = theil_sen_streaming(stack(&times), Some(&times)).unwrap_err();
+        assert!(err.to_string().contains("strictly increasing"), "{err}");
+    }
+
+    #[test]
+    fn theil_sen_rejects_times_length_mismatch() {
+        let err = theil_sen_streaming(stack(&[0.0, 1.0, 2.0]), Some(&[0.0, 1.0])).unwrap_err();
+        assert!(err.to_string().contains("--times has 2 values"), "{err}");
+    }
 }

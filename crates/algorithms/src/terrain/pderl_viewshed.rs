@@ -12,8 +12,10 @@
 //! interpolates reference angles from previously computed neighbors.
 //!
 //! Reference:
-//! Wu, Y. et al. (2021). A PDE-based viewshed algorithm on a regular grid DEM.
-//! *International Journal of Geographical Information Science*.
+//! Wu, C., Guan, L., Xia, Q., Chen, G., Shen, B. (2021). PDERL: an accurate
+//! and fast algorithm with a novel perspective on solving the old viewshed
+//! analysis problem. *Earth Science Informatics* 14(2), 619-632.
+//! doi:10.1007/s12145-020-00545-7
 
 use ndarray::Array2;
 use surtgis_core::raster::Raster;
@@ -30,7 +32,9 @@ pub struct PderlViewshedParams {
     pub observer_height: f64,
     /// Target height above ground (meters). Default: 0.0
     pub target_height: f64,
-    /// Maximum analysis radius in cells (0 = unlimited). Default: 0
+    /// Maximum analysis radius in cells, measured as the Euclidean distance
+    /// from the observer (inclusive); cells farther away are reported as 0.
+    /// 0 = unlimited: every cell of the grid is analysed. Default: 0
     pub max_radius: usize,
 }
 
@@ -83,10 +87,14 @@ pub fn viewshed_pderl(dem: &Raster<f64>, params: PderlViewshedParams) -> Result<
         return Err(Error::Algorithm("Observer is on NaN cell".into()));
     }
 
+    // `max_radius == 0` means unlimited: no distance filter at all. (Mapping
+    // it to max(rows, cols) left cells beyond that Euclidean distance, which
+    // exist whenever the observer is near an edge or corner, unanalysed and
+    // reported as 0 = not visible.)
     let max_r = if params.max_radius == 0 {
-        rows.max(cols)
+        f64::INFINITY
     } else {
-        params.max_radius
+        params.max_radius as f64
     };
 
     // Reference angle array: maximum elevation angle from observer to any
@@ -108,7 +116,7 @@ pub fn viewshed_pderl(dem: &Raster<f64>, params: PderlViewshedParams) -> Result<
             let dr = row as f64 - obs_r as f64;
             let dc = col as f64 - obs_c as f64;
             let dist = (dr * dr + dc * dc).sqrt();
-            if dist <= max_r as f64 {
+            if dist <= max_r {
                 ring_cells.push((row, col, dist));
             }
         }
@@ -336,6 +344,80 @@ mod tests {
             1,
             "Close cell should be visible"
         );
+    }
+
+    /// `max_radius = 0` means unlimited: with the observer in a corner,
+    /// the far corner (diagonal distance > max(rows, cols)) must still be
+    /// analysed. On flat terrain every cell is visible.
+    #[test]
+    fn test_pderl_unlimited_radius_corner_observer() {
+        let mut dem = Raster::filled(30, 30, 100.0_f64);
+        dem.set_transform(GeoTransform::new(0.0, 30.0, 10.0, -10.0));
+
+        let result = viewshed_pderl(&dem, PderlViewshedParams::default()).unwrap();
+
+        let (rows, cols) = result.shape();
+        let hidden: Vec<(usize, usize)> = (0..rows)
+            .flat_map(|r| (0..cols).map(move |c| (r, c)))
+            .filter(|&(r, c)| result.get(r, c).unwrap() == 0)
+            .collect();
+        assert!(
+            hidden.is_empty(),
+            "flat terrain, corner observer: {} hidden cells, e.g. {:?}",
+            hidden.len(),
+            hidden.first()
+        );
+        assert_eq!(result.get(29, 29).unwrap(), 1, "far corner must be visible");
+    }
+
+    /// Edge observer on a rectangular grid: the farthest cells lie beyond
+    /// max(rows, cols) and must still be visible on flat terrain.
+    #[test]
+    fn test_pderl_unlimited_radius_edge_observer_rectangular() {
+        // 40 x 30 grid, observer mid top edge: cell (39, 0) lies
+        // hypot(39, 15) = 41.8 cells away, beyond max(rows, cols) = 40.
+        let mut dem = Raster::filled(40, 30, 50.0_f64);
+        dem.set_transform(GeoTransform::new(0.0, 40.0, 5.0, -5.0));
+
+        let result = viewshed_pderl(
+            &dem,
+            PderlViewshedParams {
+                observer_row: 0,
+                observer_col: 15,
+                max_radius: 0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let (rows, cols) = result.shape();
+        for r in 0..rows {
+            for c in 0..cols {
+                assert_eq!(result.get(r, c).unwrap(), 1, "cell ({r},{c}) hidden");
+            }
+        }
+    }
+
+    /// A positive radius still clips by Euclidean distance (inclusive).
+    #[test]
+    fn test_pderl_positive_radius_clips_euclidean() {
+        let mut dem = Raster::filled(30, 30, 100.0_f64);
+        dem.set_transform(GeoTransform::new(0.0, 30.0, 10.0, -10.0));
+
+        let result = viewshed_pderl(
+            &dem,
+            PderlViewshedParams {
+                max_radius: 5,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // (3,4) is exactly 5 cells away: inside. (4,4) is 5.66: outside.
+        assert_eq!(result.get(3, 4).unwrap(), 1);
+        assert_eq!(result.get(0, 5).unwrap(), 1);
+        assert_eq!(result.get(4, 4).unwrap(), 0);
+        assert_eq!(result.get(29, 29).unwrap(), 0);
     }
 
     #[test]
