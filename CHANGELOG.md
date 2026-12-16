@@ -10,6 +10,27 @@ breaking changes only ship in a major version and are called out under a
 
 ### Fixed
 
+- `imagery::mad` and `imagery::ir_mad` (CLI `imagery ir-mad`) projected the
+  MAD variates from the raw band values instead of the mean-centred ones
+  (Nielsen et al. 1998; Nielsen 2007). The means were used only to build the
+  covariances, so every MAD_i carried the constant a_i·μ1 − b_i·μ2 and the
+  IR-MAD chi-square test, which assumes zero-mean MADs, saw an inflated T²
+  at every pixel. Any gain or offset between the two dates made it worse:
+  in a no-change scene with a per-band offset of 0.5 (less than 1 % of the
+  signal) the first-pass mean no-change weight was 0.03 instead of the 0.5
+  that χ²(B) gives, and with `T2 = 1.2·T1 + 30` every weight was 0 and the
+  run failed with "MAD: total weight ≈ 0". The MADs are now
+  `a_iᵀ(x − μ1) − b_iᵀ(y − μ2)`, centred on the (weighted, for IR-MAD) means
+  of the CCA, which makes them invariant to a per-band gain/offset between
+  dates as the method intends. **Values change**: the MAD rasters lose their
+  constant bias (zero mean, variance 2(1 − ρ_i)) and the IR-MAD weights and
+  canonical correlations change wherever the dates were not already
+  identical; the canonical correlations of one-shot MAD do not change.
+  Evidence: new tests in `imagery::mad` (zero-mean MADs with variance
+  2(1 − ρ) under an offset, first-pass mean weight 0.45–0.55 under offsets
+  of 0.5 and 30, and a gain-plus-offset scene with 25 % change that used to
+  error and now separates changed from unchanged pixels).
+
 - `hydrology::sediment_connectivity` (CLI `hydrology sediment-connectivity`)
   took the upslope contributing area A of Borselli et al. (2008) as
   `flow_acc × cell²`, but SurtGIS's `flow_accumulation` counts only the cells
