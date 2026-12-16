@@ -889,7 +889,11 @@ def viewshed_xdraw_compute(dem: npt.NDArray[np.float64], cell_size: float = 1.0,
     ...
 
 def vrm_compute(dem: npt.NDArray[np.float64], cell_size: float = 1.0, radius: int = 1) -> npt.NDArray[np.float64]:
-    """Compute VRM (Vector Ruggedness Measure).
+    """Compute VRM (Vector Ruggedness Measure, Sappington et al. 2007).
+
+`cell_size` is the grid spacing in the same units as the elevations
+(e.g. metres); the normals are built from the true slope angle, so the
+result depends on it. `radius` is the window radius in cells.
     """
     ...
 

@@ -220,3 +220,41 @@ fn curvature_streaming_matches_batch_on_geographic_crs() {
     }
     assert!(compared > 0);
 }
+
+/// VRM streaming on a geographic CRS must match the batch path, which builds
+/// its normals from per-row metric cell sizes. Before the fix neither path
+/// read the cell size at all.
+#[test]
+fn vrm_streaming_matches_batch_on_geographic_crs() {
+    use surtgis_algorithms::terrain::{VrmParams, VrmStreaming, vrm};
+
+    let dem = geographic_dem();
+    let batch = vrm(&dem, VrmParams { radius: 1 }).unwrap();
+    let streaming = run_streaming(&dem, &VrmStreaming { radius: 1 });
+
+    // Without the CRS the degree spacing is read as metres, which drives
+    // every slope towards 90°; the metric result must be far smaller.
+    let mut no_crs = dem.clone();
+    no_crs.set_crs(None);
+    let raw = vrm(&no_crs, VrmParams { radius: 1 }).unwrap();
+
+    let (rows, cols) = batch.shape();
+    let mut compared = 0;
+    for r in 2..rows - 2 {
+        for c in 2..cols - 2 {
+            let b = batch.get(r, c).unwrap();
+            let s = streaming.get(r, c).unwrap();
+            let tol = 1e-7 + 1e-4 * b.abs();
+            assert!(
+                (b - s).abs() < tol,
+                "vrm: batch/streaming mismatch at ({r},{c}): batch={b} streaming={s}"
+            );
+            assert!(
+                b < raw.get(r, c).unwrap(),
+                "geographic correction not applied"
+            );
+            compared += 1;
+        }
+    }
+    assert!(compared > 0);
+}

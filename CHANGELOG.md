@@ -10,6 +10,23 @@ breaking changes only ship in a major version and are called out under a
 
 ### Fixed
 
+- `terrain::vrm` (CLI `terrain vrm`, `terrain all` and `pipeline`
+  `vrm.tif`, Python `vrm_compute`, GUI) built its surface normals from
+  Horn's gradient sums without dividing them by `8 · cell_size`, so the
+  slope behind every normal was `atan(8 · cell_size · |∇z|)` instead of
+  `atan(|∇z|)`. Almost every non-flat cell was pushed towards 90°, the
+  normals lay nearly horizontal, VRM mostly measured aspect scatter, and the
+  cell size (and the Python `cell_size` argument) had no effect. The
+  normals now use the true slope, as in the standard GIS slope/aspect grids
+  of Sappington et al. (2007), with per-row metric cell sizes on geographic
+  (EPSG:4326) rasters in both the batch and the streaming path. **Values
+  change** on every non-planar surface, mostly downwards; flat and uniformly
+  tilted terrain still give 0. Evidence: on a V-shaped valley with 45° sides
+  and 10 m cells, the 3×3 VRM on the axis is now 0.1953, the analytic
+  `2(1 − cos θ)/3`, where the old code gave 0.6583; scaling the cell size
+  and the elevations by the same factor now leaves VRM unchanged, and
+  streaming matches batch on a geographic DEM.
+
 - `terrain::valley_depth` (CLI `terrain valley-depth`, `pipeline --extras`
   `valley_depth.tif`, Python `valley_depth_compute`) did not compute valley
   depth. It filled the depressions of the inverted DEM and subtracted, which

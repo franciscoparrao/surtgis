@@ -727,7 +727,11 @@ fn mrvbf_compute<'py>(
     Ok((raster_to_numpy(py, mrvbf), raster_to_numpy(py, mrrtf)))
 }
 
-/// Compute VRM (Vector Ruggedness Measure).
+/// Compute VRM (Vector Ruggedness Measure, Sappington et al. 2007).
+///
+/// `cell_size` is the grid spacing in the same units as the elevations
+/// (e.g. metres); the normals are built from the true slope angle, so the
+/// result depends on it. `radius` is the window radius in cells.
 #[pyfunction]
 #[pyo3(signature = (dem, cell_size=1.0, radius=1))]
 fn vrm_compute<'py>(
