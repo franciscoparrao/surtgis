@@ -8,6 +8,16 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-16
+
+Fixes the 18 high-severity findings of the December 2026 fidelity audit
+(code checked against its documentation and cited references). **Output
+values change** for isobasins, breach, TFGA accumulation, sediment
+connectivity, MAD/IR-MAD, curvature, MRVBF/MRRTF, openness (now 0–180°),
+PDERL viewshed, Pennock, valley depth, VRM, streaming Theil-Sen,
+wind exposure, pipeline indices and nested depressions. Minor version
+because results change; the public API does not.
+
 ### Fixed
 
 - `hydrology::nested_depressions` (also the GUI "Nested Depressions" tool)
