@@ -10,6 +10,21 @@ breaking changes only ship in a major version and are called out under a
 
 ### Fixed
 
+- CLI `temporal trend --method theil-sen` (alias `streaming`) with
+  `--times` wrote a slope one million times too small. The handler scaled
+  the times by 10⁶ to store them as integer cube ticks and never scaled the
+  slope back, so `slope.tif` was in value units per 10⁻⁶ time units instead
+  of per unit of `--times`, unlike `--method sens`, which the help describes
+  as the same Theil-Sen slope. The slope is now rescaled and matches `sens`.
+  **Values change** (×10⁶) whenever `--times` is given; runs without
+  `--times` (times 0, 1, 2, …) are unchanged. Times closer together than
+  10⁻⁶ units, non-finite or out-of-range times, and a `--times` count that
+  differs from the number of inputs now fail with a clear message.
+  Evidence: on a five-date stack with fractional-year times (2018.5 …
+  2023.1) and a known rate of 0.5 units/year, `theil-sen` gave 5·10⁻⁷ before
+  the fix and now gives 0.5, equal to `sens` within 1e-9 on every pixel; the
+  same holds for Unix-second times.
+
 - `terrain::vrm` (CLI `terrain vrm`, `terrain all` and `pipeline`
   `vrm.tif`, Python `vrm_compute`, GUI) built its surface normals from
   Horn's gradient sums without dividing them by `8 · cell_size`, so the
