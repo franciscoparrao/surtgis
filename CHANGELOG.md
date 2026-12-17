@@ -8,6 +8,8 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+## [1.11.1] - 2026-12-17
+
 Fixes the 14 medium-severity findings of the December 2026 security audit
 (`docs/auditoria_2026-12/seguridad_hallazgos.md`) and 8 low ones on the
 same lines. Results of the algorithms do not change.
