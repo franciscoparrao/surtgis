@@ -243,8 +243,12 @@ impl Provenance {
     }
 
     /// Set the command line.
+    ///
+    /// Every argument goes through [`redact_source`]: a signed URL or
+    /// `user:password@` typed on the command line never reaches the
+    /// record.
     pub fn with_command(mut self, argv: impl IntoIterator<Item = String>) -> Self {
-        self.command = argv.into_iter().collect();
+        self.command = argv.into_iter().map(|a| redact_source(&a)).collect();
         self
     }
 
@@ -281,7 +285,8 @@ impl Provenance {
     }
 
     /// Append a STAC item read by the operation.
-    pub fn push_stac_item(&mut self, item: StacItemRecord) {
+    pub fn push_stac_item(&mut self, mut item: StacItemRecord) {
+        item.catalog = redact_source(&item.catalog);
         self.stac_items.push(item);
     }
 
@@ -460,20 +465,39 @@ pub fn observe_stac_item(item: StacItemRecord) {
 
 /// `source` as it may be stored in a record: URLs lose their query string
 /// (signed URLs — Planetary Computer SAS tokens, S3 presigned URLs, GCS
-/// signatures — carry credentials there, and tokens change on every run);
-/// a `#fragment` is kept. Local paths are returned unchanged.
+/// signatures — carry credentials there, and tokens change on every run)
+/// and any `user:password@` userinfo; a `#fragment` is kept. Local paths
+/// are returned unchanged.
+///
+/// The URL may be embedded in a longer argument (`--catalog=https://…`):
+/// everything from the URL's scheme on is redacted, the prefix is kept.
 pub fn redact_source(source: &str) -> String {
-    if !source.contains("://") {
-        return source.to_string();
-    }
-    let Some(q) = source.find('?') else {
+    let Some(sep) = source.find("://") else {
         return source.to_string();
     };
-    let fragment = source[q..]
-        .find('#')
-        .map(|f| &source[q + f..])
-        .unwrap_or("");
-    format!("{}{}", &source[..q], fragment)
+    let scheme_start = source[..sep]
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        .last()
+        .map_or(sep, |(i, _)| i);
+    let (prefix, url) = source.split_at(scheme_start);
+    let after = sep - scheme_start + 3;
+    let (scheme, rest) = url.split_at(after);
+    // Authority ends at the first '/', '?' or '#'.
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(auth_end);
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let tail = match tail.find('?') {
+        Some(q) => {
+            let fragment = tail[q..].find('#').map_or("", |f| &tail[q + f..]);
+            format!("{}{}", &tail[..q], fragment)
+        }
+        None => tail.to_string(),
+    };
+    format!("{prefix}{scheme}{authority}{tail}")
 }
 
 /// Install (or clear) the process-wide input observer. Every native
@@ -662,6 +686,37 @@ mod tests {
             "/data/a?b.tif",
             "local paths untouched"
         );
+        assert_eq!(
+            redact_source("https://user:pw@host.example/a.tif?sig=x"),
+            "https://host.example/a.tif"
+        );
+        assert_eq!(
+            redact_source("https://user:pw@host.example"),
+            "https://host.example"
+        );
+        assert_eq!(
+            redact_source("--catalog=https://stac.example/api?token=T"),
+            "--catalog=https://stac.example/api"
+        );
+        assert_eq!(redact_source("--bbox"), "--bbox");
+    }
+
+    #[test]
+    fn command_line_secrets_never_reach_the_record() {
+        let p = Provenance::new().with_command([
+            "surtgis".to_string(),
+            "cog".into(),
+            "fetch".into(),
+            "https://acct.blob.core.windows.net/c/x.tif?sv=1&sig=SECRET".into(),
+            "--catalog=https://u:PASSWORD@stac.example/api".into(),
+            "out.tif".into(),
+        ]);
+        let json = p.to_json();
+        assert!(!json.contains("SECRET"), "{json}");
+        assert!(!json.contains("PASSWORD"), "{json}");
+        let stac = p.to_stac_processing().to_string();
+        assert!(!stac.contains("SECRET") && !stac.contains("PASSWORD"));
+        assert!(json.contains("https://acct.blob.core.windows.net/c/x.tif"));
     }
 
     #[test]

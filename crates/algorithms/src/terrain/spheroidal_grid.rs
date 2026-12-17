@@ -280,8 +280,10 @@ pub fn slope_geographic(dem: &Raster<f64>, params: SpheroidalParams) -> Result<R
             let dx = dims.dx;
             let dy = dims.dy;
 
+            // saturating: with 0 columns `cols - 1` would wrap and the
+            // unchecked reads below would leave the array.
             #[allow(clippy::needless_range_loop)]
-            for col in 1..cols - 1 {
+            for col in 1..cols.saturating_sub(1) {
                 let a = unsafe { dem.get_unchecked(row - 1, col - 1) };
                 let b = unsafe { dem.get_unchecked(row - 1, col) };
                 let c = unsafe { dem.get_unchecked(row - 1, col + 1) };
@@ -316,6 +318,14 @@ pub fn slope_geographic(dem: &Raster<f64>, params: SpheroidalParams) -> Result<R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_columns_do_not_read_out_of_bounds() {
+        let dem = Raster::<f64>::new(5, 0);
+        let out = slope_geographic(&dem, SpheroidalParams::default()).unwrap();
+        assert_eq!(out.shape(), (5, 0));
+    }
+
     use surtgis_core::GeoTransform;
 
     /// Build a raster with a given transform (contents irrelevant here).

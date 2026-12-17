@@ -123,8 +123,8 @@ pub fn breach_depressions(dem: &Raster<f64>, params: BreachParams) -> Result<Ras
     // Find all pit cells (not on border, with no downslope D8 neighbor)
     let mut pits: Vec<(usize, usize)> = Vec::new();
 
-    for row in 1..rows - 1 {
-        for col in 1..cols - 1 {
+    for row in 1..rows.saturating_sub(1) {
+        for col in 1..cols.saturating_sub(1) {
             let z = output[(row, col)];
             if dem.is_nodata(z) {
                 continue;

@@ -10,10 +10,17 @@ use surtgis_core::io::{raster_data_hash, read_geotiff_any, read_geotiff_bands, r
 use surtgis_core::provenance::{Provenance, hash_file, redact_source};
 
 /// Records written by 1.5.0–1.6.0 stored signed URLs (Planetary Computer
-/// SAS tokens) verbatim; never print them back.
+/// SAS tokens) in their inputs, and up to 1.11.0 in the command line and
+/// STAC catalog; never print them back.
 fn redacted(mut p: Provenance) -> Provenance {
     for i in &mut p.inputs {
         i.source = redact_source(&i.source);
+    }
+    for a in &mut p.command {
+        *a = redact_source(a);
+    }
+    for s in &mut p.stac_items {
+        s.catalog = redact_source(&s.catalog);
     }
     p
 }
