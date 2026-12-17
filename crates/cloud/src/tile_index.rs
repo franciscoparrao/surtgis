@@ -96,7 +96,7 @@ pub fn tiles_for_bbox(
     let min_row = (min_row.max(0) as usize).min(ih);
     let max_row = (max_row.max(0) as usize).min(ih);
 
-    if min_col >= max_col || min_row >= max_row {
+    if min_col >= max_col || min_row >= max_row || tw == 0 || th == 0 {
         return None;
     }
 

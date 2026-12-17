@@ -49,6 +49,13 @@ use super::d8::{SCAN_DISTANCE as D8_DISTANCES, SCAN_OFFSETS as D8_OFFSETS};
 /// A new raster with all depressions filled
 pub fn fill_sinks(dem: &Raster<f64>, params: FillSinksParams) -> Result<Raster<f64>> {
     let (rows, cols) = dem.shape();
+    // Fewer than 3 rows or columns: every cell is on the border, so the
+    // filled surface is the DEM itself. The interior loops below use
+    // unchecked indexing over `1..rows - 1`, which with a zero dimension
+    // would wrap to usize::MAX and read out of bounds.
+    if rows < 3 || cols < 3 {
+        return Ok(dem.clone());
+    }
     let cell_size = dem.cell_size();
     let epsilon = params.min_slope * cell_size;
 
@@ -200,6 +207,16 @@ pub fn fill_sinks(dem: &Raster<f64>, params: FillSinksParams) -> Result<Raster<f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn degenerate_shapes_return_the_dem_without_reading_out_of_bounds() {
+        for (r, c) in [(0, 5), (5, 0), (0, 0), (2, 7), (7, 2)] {
+            let dem = Raster::<f64>::new(r, c);
+            let out = fill_sinks(&dem, FillSinksParams::default()).unwrap();
+            assert_eq!(out.shape(), (r, c));
+        }
+    }
+
     use surtgis_core::GeoTransform;
 
     fn create_dem_with_sink() -> Raster<f64> {

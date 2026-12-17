@@ -231,7 +231,14 @@ pub fn parse_ifd_with(byte_order: TiffByteOrder, bigtiff: bool, data: &[u8]) -> 
     } else {
         read_u16(byte_order, &data[0..2]) as usize
     };
-    let needed = count_size + entry_count * entry_size + value_size;
+    // Checked: a BigTIFF count is a file-supplied u64, and a wrapped
+    // `needed` would pass the length check below.
+    let needed = entry_count
+        .checked_mul(entry_size)
+        .and_then(|n| n.checked_add(count_size + value_size))
+        .ok_or_else(|| CloudError::InvalidTiff {
+            reason: format!("IFD entry count {entry_count} overflows"),
+        })?;
 
     if data.len() < needed {
         return Err(CloudError::InvalidTiff {
@@ -260,7 +267,7 @@ pub fn parse_ifd_with(byte_order: TiffByteOrder, bigtiff: bool, data: &[u8]) -> 
             (count, read_u32(byte_order, &vb[..4]) as u64, vb)
         };
 
-        let total_bytes = type_byte_size(type_id).unwrap_or(1) as u64 * count;
+        let total_bytes = (type_byte_size(type_id).unwrap_or(1) as u64).saturating_mul(count);
         let inline = total_bytes <= value_size as u64;
 
         entries.push(RawTagEntry {
@@ -309,7 +316,12 @@ pub fn read_offset_values_u64(
     entry: &RawTagEntry,
     data: &[u8],
 ) -> Vec<u64> {
-    let count = entry.count as usize;
+    // Never trust the declared count for allocation or iteration: only
+    // as many values as `data` actually holds can be decoded.
+    let elem = type_byte_size(entry.type_id).unwrap_or(1).max(1);
+    let count = usize::try_from(entry.count)
+        .unwrap_or(usize::MAX)
+        .min(data.len() / elem);
     let mut values = Vec::with_capacity(count);
 
     match entry.type_id {
@@ -352,7 +364,12 @@ pub fn read_offset_values_f64(
     entry: &RawTagEntry,
     data: &[u8],
 ) -> Vec<f64> {
-    let count = entry.count as usize;
+    // Never trust the declared count for allocation or iteration: only
+    // as many values as `data` actually holds can be decoded.
+    let elem = type_byte_size(entry.type_id).unwrap_or(1).max(1);
+    let count = usize::try_from(entry.count)
+        .unwrap_or(usize::MAX)
+        .min(data.len() / elem);
     let mut values = Vec::with_capacity(count);
 
     match entry.type_id {
@@ -391,7 +408,7 @@ pub fn read_offset_ascii(entry: &RawTagEntry, data: &[u8]) -> String {
 
 /// Calculate the total byte size needed to read a tag's out-of-line value.
 pub fn external_value_size(entry: &RawTagEntry) -> u64 {
-    type_byte_size(entry.type_id).unwrap_or(1) as u64 * entry.count
+    (type_byte_size(entry.type_id).unwrap_or(1) as u64).saturating_mul(entry.count)
 }
 
 // ---- Byte order helpers ----

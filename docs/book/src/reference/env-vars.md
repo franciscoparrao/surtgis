@@ -23,6 +23,27 @@ SURTGIS_RAM_BUDGET_GB=24 surtgis stac composite ...  # permissive
 Real peak is typically within ±30% of the target. See
 [Tune the RAM budget](../how-to/ram-budget.md) for sizing guidance.
 
+## `SURTGIS_SERVE_TOKEN`
+
+**Consumed by:** `serve`
+
+**Default:** unset (no token)
+
+When set and not empty, the tile server requires it on every route
+except `/healthz` and `/` (the demo page), as
+`Authorization: Bearer <token>` or as a `?token=<token>` query parameter
+(handy in a MapLibre tile URL; `/tilejson` carries it into the tile
+template). It is read from the environment, not from a flag, so it does
+not show in `ps` or in the provenance of files the CLI writes.
+
+```bash
+SURTGIS_SERVE_TOKEN="$(openssl rand -hex 24)" \
+  surtgis serve --bind 0.0.0.0:8080 --root /data --cors-origin https://viewer.example
+```
+
+A server bound to a non-loopback address without a token prints a
+warning: anyone who can reach the port can read sources and submit jobs.
+
 ## `XDG_CACHE_HOME`
 
 **Consumed by:** `stac`, `cog` (when `--cache` is enabled)

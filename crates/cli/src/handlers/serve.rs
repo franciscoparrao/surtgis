@@ -26,6 +26,8 @@ pub struct Args {
     pub pool_per_url: usize,
     /// Job outputs folder.
     pub jobs_dir: Option<PathBuf>,
+    /// Origins allowed cross-origin (`*` = any).
+    pub cors_origin: Vec<String>,
 }
 
 /// Run the server until Ctrl-C.
@@ -51,5 +53,11 @@ pub fn handle(args: Args) -> Result<()> {
         max_inflight: args.max_inflight,
         pool_per_url: args.pool_per_url,
         jobs_dir: args.jobs_dir,
+        cors_origins: args.cors_origin,
+        // From the environment, never argv: a token on the command line
+        // would show in `ps` and in the provenance record.
+        token: std::env::var("SURTGIS_SERVE_TOKEN")
+            .ok()
+            .filter(|t| !t.is_empty()),
     })
 }

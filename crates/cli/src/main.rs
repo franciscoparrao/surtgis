@@ -136,6 +136,7 @@ fn run(cli: Cli) -> Result<()> {
             max_inflight,
             pool_per_url,
             jobs_dir,
+            cors_origin,
         } => handlers::serve::handle(handlers::serve::Args {
             bind,
             root,
@@ -147,6 +148,7 @@ fn run(cli: Cli) -> Result<()> {
             max_inflight,
             pool_per_url,
             jobs_dir,
+            cors_origin,
         })?,
         #[cfg(feature = "ecw")]
         Commands::Ecw { action } => handlers::ecw::handle(action, compress)?,

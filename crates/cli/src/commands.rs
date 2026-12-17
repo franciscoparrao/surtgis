@@ -518,6 +518,11 @@ pub enum Commands {
         /// Folder for materialisation job outputs (default `<root>/_jobs`; must lie under --root)
         #[arg(long)]
         jobs_dir: Option<PathBuf>,
+        /// Origin allowed to read responses from a browser page on another
+        /// origin (repeatable; `*` = any). Default: none, same-origin only.
+        /// The token, if any, is read from SURTGIS_SERVE_TOKEN
+        #[arg(long = "cors-origin")]
+        cors_origin: Vec<String>,
     },
     /// Read ER Mapper ECW v2 imagery with the native decoder (no GDAL)
     #[cfg(feature = "ecw")]

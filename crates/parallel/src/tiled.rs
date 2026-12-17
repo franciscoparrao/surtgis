@@ -153,6 +153,12 @@ impl TiledProcessor {
     ///
     /// The function receives (row, col, value, neighbors) where neighbors
     /// is a closure to access neighboring cells safely.
+    ///
+    /// # Panics
+    ///
+    /// If `output` and `input` differ in shape: results are written with
+    /// unchecked indexing at input coordinates, so a smaller output would
+    /// be an out-of-bounds write.
     pub fn process<T, U, F>(&self, input: &Raster<T>, output: &mut Raster<U>, f: F)
     where
         T: RasterElement,
@@ -160,6 +166,11 @@ impl TiledProcessor {
         F: Fn(usize, usize, T, &dyn Fn(isize, isize) -> Option<T>) -> U + Sync + Send,
     {
         let (rows, cols) = input.shape();
+        assert_eq!(
+            output.shape(),
+            (rows, cols),
+            "TiledProcessor::process: output shape must equal input shape"
+        );
         let tiles: Vec<_> = TileIterator::new(rows, cols, self.tile_size, self.overlap).collect();
 
         // Process tiles in parallel

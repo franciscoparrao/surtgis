@@ -27,6 +27,21 @@ impl Histogram {
     }
 }
 
+/// Escape a label value per the Prometheus text exposition format
+/// (backslash, double quote and line feed).
+fn escape_label(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    for ch in v.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Process-wide counters.
 #[derive(Default)]
 pub struct Metrics {
@@ -70,12 +85,14 @@ impl Metrics {
         let mut out = String::new();
         out.push_str("# HELP surtgis_tiles_total Tile requests by operator and outcome.\n# TYPE surtgis_tiles_total counter\n");
         for ((alg, status), n) in self.tiles.lock().unwrap().iter() {
+            let (alg, status) = (escape_label(alg), escape_label(status));
             out.push_str(&format!(
                 "surtgis_tiles_total{{alg=\"{alg}\",status=\"{status}\"}} {n}\n"
             ));
         }
         out.push_str("# HELP surtgis_tile_seconds Tile render time by operator.\n# TYPE surtgis_tile_seconds histogram\n");
         for (alg, h) in self.latency.lock().unwrap().iter() {
+            let alg = escape_label(alg);
             for (i, b) in BUCKETS.iter().enumerate() {
                 out.push_str(&format!(
                     "surtgis_tile_seconds_bucket{{alg=\"{alg}\",le=\"{b}\"}} {}\n",
@@ -141,5 +158,14 @@ mod tests {
         assert!(text.contains("surtgis_tile_seconds_count{alg=\"hillshade\"} 2"));
         assert!(text.contains("surtgis_tile_cache_hits_total 1"));
         assert!(text.contains("surtgis_pool_readers 2"));
+    }
+
+    #[test]
+    fn label_values_are_escaped() {
+        let m = Metrics::default();
+        m.tile("a\"}\nevil_metric 1\n#", "ok");
+        let text = m.render(&[]);
+        assert!(!text.lines().any(|l| l.starts_with("evil_metric")));
+        assert!(text.contains(r#"alg="a\"}\nevil_metric 1\n#""#));
     }
 }
