@@ -253,8 +253,26 @@ impl CogReader {
             let mut ifds = Vec::new();
             let bigtiff = tiff_header.bigtiff;
             let mut ifd_offset = tiff_header.first_ifd_offset as usize;
+            // A crafted chain can point back at an earlier IFD (or itself)
+            // and loop forever, or be absurdly long.
+            let mut visited = std::collections::HashSet::new();
 
             while ifd_offset > 0 {
+                if !visited.insert(ifd_offset) {
+                    return Err(CloudError::InvalidTiff {
+                        reason: format!("IFD chain loops back to offset {ifd_offset}"),
+                    });
+                }
+                if visited.len() > MAX_IFDS {
+                    return Err(CloudError::InvalidTiff {
+                        reason: format!("more than {MAX_IFDS} IFDs"),
+                    });
+                }
+                if file_size > 0 && ifd_offset as u64 >= file_size {
+                    return Err(CloudError::InvalidTiff {
+                        reason: format!("IFD offset {ifd_offset} is past the end of the file"),
+                    });
+                }
                 let ifd_data = self::ensure_data(
                     client.as_ref(),
                     url,
@@ -279,8 +297,13 @@ impl CogReader {
                 )
                 .await?;
 
+                validate_ifd_structure(&ifd_info)?;
                 ifds.push(ifd_info);
-                ifd_offset = raw_ifd.next_ifd_offset as usize;
+                ifd_offset = usize::try_from(raw_ifd.next_ifd_offset).map_err(|_| {
+                    CloudError::InvalidTiff {
+                        reason: "next IFD offset does not fit in memory addressing".into(),
+                    }
+                })?;
             }
 
             if ifds.is_empty() {
@@ -604,6 +627,7 @@ impl CogReader {
             }
         };
         let bytes_per_pixel = (bps as usize).div_ceil(8);
+        // Bounded by `validate_ifd_structure` at open time.
         let raw_tile_size = tw * th * bytes_per_pixel * plane_spp;
 
         // Bottom-up files: the mapping is in north-up rows; read the
@@ -633,7 +657,16 @@ impl CogReader {
                 if seen.insert(ft) && self.cache.get(&key).is_none() && ft < ifd.tile_offsets.len()
                 {
                     let offset = ifd.tile_offsets[ft];
-                    let length = ifd.tile_byte_counts[ft];
+                    let Some(&length) = ifd.tile_byte_counts.get(ft) else {
+                        return Err(CloudError::InvalidTiff {
+                            reason: format!("tile {ft} has an offset but no byte count"),
+                        });
+                    };
+                    if length > MAX_TILE_BYTES {
+                        return Err(CloudError::InvalidTiff {
+                            reason: format!("tile {ft} declares {length} compressed bytes"),
+                        });
+                    }
                     if length > 0 {
                         to_fetch.push((ft, offset, length));
                     }
@@ -929,7 +962,11 @@ async fn ensure_data(
 ) -> Result<Vec<u8>> {
     // We need at least 2 bytes to read entry_count, but grab a generous chunk.
     let need = 4096usize; // enough for most IFDs
-    let end = offset + need;
+    let end = offset
+        .checked_add(need)
+        .ok_or_else(|| CloudError::InvalidTiff {
+            reason: format!("IFD offset {offset} overflows"),
+        })?;
 
     if end <= header_bytes.len() {
         Ok(header_bytes[offset..end].to_vec())
@@ -1097,10 +1134,18 @@ async fn fetch_or_slice(
     size: u64,
     file_size: u64,
 ) -> Result<Vec<u8>> {
-    let start = offset as usize;
-    let end = start + size as usize;
-
-    if end <= header_bytes.len() {
+    if size > MAX_TAG_BYTES {
+        return Err(CloudError::InvalidTiff {
+            reason: format!("tag value of {size} bytes exceeds the {MAX_TAG_BYTES}-byte limit"),
+        });
+    }
+    let end = offset
+        .checked_add(size)
+        .ok_or_else(|| CloudError::InvalidTiff {
+            reason: format!("tag value at offset {offset} overflows"),
+        })?;
+    if end <= header_bytes.len() as u64 {
+        let (start, end) = (offset as usize, end as usize);
         Ok(header_bytes[start..end].to_vec())
     } else {
         // Guard against a malformed offset beyond EOF (audit M9).
@@ -1195,6 +1240,62 @@ fn reject_big_endian(byte_order: TiffByteOrder) -> Result<()> {
         });
     }
     Ok(())
+}
+
+/// Most IFDs followed in one file (full resolution + overviews + masks).
+const MAX_IFDS: usize = 1024;
+
+/// Largest tile side accepted (GDAL writes 256 or 512; libtiff allows
+/// any multiple of 16 but nothing real exceeds this).
+const MAX_TILE_SIDE: u32 = 65_536;
+
+/// Largest decoded tile, and largest compressed tile, accepted: 1 GiB.
+/// Tile sizes come from the file, and the decompression-bomb cap is
+/// derived from them, so without an absolute ceiling a crafted header
+/// asks for an allocation that aborts the process.
+const MAX_TILE_BYTES: u64 = 1 << 30;
+
+/// Largest external tag value read (TileOffsets of a huge COG are a few
+/// MiB).
+const MAX_TAG_BYTES: u64 = 64 << 20;
+
+/// Structural sanity of a tiled IFD, checked as the chain is read: tile
+/// sides in `1..=MAX_TILE_SIDE`, a non-empty image, as many byte counts
+/// as offsets, and a decoded tile size within [`MAX_TILE_BYTES`].
+/// IFDs without `TileOffsets` (strip masks, thumbnails) are left alone:
+/// the tile path never reads them.
+fn validate_ifd_structure(ifd: &IfdInfo) -> Result<()> {
+    if ifd.tile_offsets.is_empty() {
+        return Ok(());
+    }
+    let bad = |reason: String| Err(CloudError::InvalidTiff { reason });
+    if ifd.width == 0 || ifd.height == 0 {
+        return bad(format!("image of {}×{} pixels", ifd.width, ifd.height));
+    }
+    for (name, side) in [("width", ifd.tile_width), ("length", ifd.tile_height)] {
+        if side == 0 || side > MAX_TILE_SIDE {
+            return bad(format!("tile {name} {side} outside 1..={MAX_TILE_SIDE}"));
+        }
+    }
+    if ifd.tile_offsets.len() != ifd.tile_byte_counts.len() {
+        return bad(format!(
+            "{} TileOffsets but {} TileByteCounts",
+            ifd.tile_offsets.len(),
+            ifd.tile_byte_counts.len()
+        ));
+    }
+    let spp = u64::from(ifd.samples_per_pixel.max(1));
+    let bytes = u64::from(ifd.tile_width)
+        .checked_mul(u64::from(ifd.tile_height))
+        .and_then(|n| n.checked_mul(u64::from(ifd.bits_per_sample).div_ceil(8).max(1)))
+        .and_then(|n| n.checked_mul(spp));
+    match bytes {
+        Some(b) if b <= MAX_TILE_BYTES => Ok(()),
+        _ => bad(format!(
+            "a {}×{} tile of {} sample(s) × {} bits exceeds {MAX_TILE_BYTES} bytes",
+            ifd.tile_width, ifd.tile_height, spp, ifd.bits_per_sample
+        )),
+    }
 }
 
 /// Reject TIFFs the tile path cannot read.
@@ -1515,5 +1616,109 @@ fn mirror_mapping(
         tiles_down: m.tiles_down,
         pixel_window: (min_col, f_min_row, max_col, f_max_row),
         output_shape: m.output_shape,
+    }
+}
+
+#[cfg(test)]
+mod hostile_header_tests {
+    use super::*;
+
+    /// A little-endian classic TIFF with one IFD at offset 8 holding
+    /// `entries` (tag, type, count, inline value) and `next` as the
+    /// next-IFD pointer, padded to 1 KiB.
+    fn tiff(entries: &[(u16, u16, u32, u32)], next: u32) -> Vec<u8> {
+        let mut b = vec![b'I', b'I', 42, 0, 8, 0, 0, 0];
+        b.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        for &(tag, ty, count, value) in entries {
+            b.extend_from_slice(&tag.to_le_bytes());
+            b.extend_from_slice(&ty.to_le_bytes());
+            b.extend_from_slice(&count.to_le_bytes());
+            b.extend_from_slice(&value.to_le_bytes());
+        }
+        b.extend_from_slice(&next.to_le_bytes());
+        b.resize(1024, 0);
+        b
+    }
+
+    fn tiled(tw: u32, th: u32, bps: u32, spp: u32) -> Vec<(u16, u16, u32, u32)> {
+        use ifd::tags::*;
+        vec![
+            (IMAGE_WIDTH, 4, 1, 16),
+            (IMAGE_LENGTH, 4, 1, 16),
+            (BITS_PER_SAMPLE, 3, 1, bps),
+            (COMPRESSION, 3, 1, 1),
+            (SAMPLES_PER_PIXEL, 3, 1, spp),
+            (TILE_WIDTH, 4, 1, tw),
+            (TILE_LENGTH, 4, 1, th),
+            (TILE_OFFSETS, 4, 1, 512),
+            (TILE_BYTE_COUNTS, 4, 1, 256),
+        ]
+    }
+
+    async fn open_err(bytes: Vec<u8>) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hostile.tif");
+        std::fs::write(&path, bytes).unwrap();
+        match CogReader::open(path.to_str().unwrap(), CogReaderOptions::default()).await {
+            Ok(_) => panic!("hostile header was accepted"),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn ifd_chain_cycle_is_an_error_not_a_hang() {
+        let e = open_err(tiff(&tiled(16, 16, 8, 1), 8)).await;
+        assert!(e.contains("loops back"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn tile_sides_are_bounded() {
+        let e = open_err(tiff(&tiled(0, 16, 8, 1), 0)).await;
+        assert!(e.contains("tile width 0"), "{e}");
+        let e = open_err(tiff(&tiled(16, 70_000, 8, 1), 0)).await;
+        assert!(e.contains("tile length 70000"), "{e}");
+        // 65536² × 8 bytes × 4 samples = 128 GiB per tile.
+        let e = open_err(tiff(&tiled(65_536, 65_536, 64, 4), 0)).await;
+        assert!(e.contains("exceeds"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn offsets_and_byte_counts_must_pair_up() {
+        let mut entries = tiled(16, 16, 8, 1);
+        // Two SHORT offsets inline, one byte count.
+        entries[7] = (ifd::tags::TILE_OFFSETS, 3, 2, 512 | (768 << 16));
+        let e = open_err(tiff(&entries, 0)).await;
+        assert!(e.contains("2 TileOffsets but 1 TileByteCounts"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn huge_external_tag_is_refused() {
+        let mut entries = tiled(16, 16, 8, 1);
+        // 2^30 LONG offsets (4 GiB) stored "externally".
+        entries[7] = (ifd::tags::TILE_OFFSETS, 4, 1 << 30, 512);
+        let e = open_err(tiff(&entries, 0)).await;
+        assert!(e.contains("exceeds"), "{e}");
+    }
+
+    #[test]
+    fn bigtiff_entry_count_overflow_is_an_error() {
+        let mut data = vec![0u8; 64];
+        data[..8].copy_from_slice(&(u64::MAX / 4).to_le_bytes());
+        assert!(ifd::parse_ifd_with(TiffByteOrder::LittleEndian, true, &data).is_err());
+    }
+
+    #[test]
+    fn declared_count_does_not_drive_allocation() {
+        let entry = RawTagEntry {
+            tag: ifd::tags::TILE_OFFSETS,
+            type_id: 16,
+            count: 1 << 40,
+            value_or_offset: 0,
+            value_bytes: [0; 8],
+            inline: false,
+        };
+        let data = [1u8; 16];
+        let v = ifd::read_offset_values_u64(TiffByteOrder::LittleEndian, &entry, &data);
+        assert_eq!(v.len(), 2);
     }
 }

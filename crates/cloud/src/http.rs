@@ -169,6 +169,73 @@ pub(crate) fn safe_redirect_policy(guard: Option<RedirectGuard>) -> reqwest::red
     })
 }
 
+/// Largest STAC API response read (search pages, collections, tokens).
+/// A page of 1000 items is a few MiB.
+pub(crate) const STAC_BODY_CAP: u64 = 64 << 20;
+
+/// Why [`read_capped`] gave up.
+pub(crate) enum CappedBody {
+    /// The body is longer than the cap (declared or actually sent).
+    TooLarge(u64),
+    /// Transport failure while reading.
+    Transport(reqwest::Error),
+}
+
+/// Read a response body, refusing more than `max` bytes. The cap is
+/// checked against `Content-Length` before reading and against the bytes
+/// actually received while streaming, so a server that ignores the
+/// requested range or sends an endless body cannot exhaust memory.
+pub(crate) async fn read_capped(
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))] mut resp: reqwest::Response,
+    max: u64,
+) -> std::result::Result<Vec<u8>, CappedBody> {
+    if let Some(n) = resp.content_length().filter(|&n| n > max) {
+        return Err(CappedBody::TooLarge(n));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut out = Vec::with_capacity(max.min(1 << 20) as usize);
+        while let Some(chunk) = resp.chunk().await.map_err(CappedBody::Transport)? {
+            if out.len() as u64 + chunk.len() as u64 > max {
+                return Err(CappedBody::TooLarge(out.len() as u64 + chunk.len() as u64));
+            }
+            out.extend_from_slice(&chunk);
+        }
+        Ok(out)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let b = resp.bytes().await.map_err(CappedBody::Transport)?;
+        if b.len() as u64 > max {
+            return Err(CappedBody::TooLarge(b.len() as u64));
+        }
+        Ok(b.to_vec())
+    }
+}
+
+/// A STAC/JSON response body (≤ [`STAC_BODY_CAP`]) as text; `what` names
+/// it in errors.
+pub(crate) async fn read_text_capped(resp: reqwest::Response, what: &str) -> Result<String> {
+    match read_capped(resp, STAC_BODY_CAP).await {
+        Ok(b) => Ok(String::from_utf8_lossy(&b).into_owned()),
+        Err(CappedBody::TooLarge(n)) => Err(CloudError::Network(format!(
+            "{what}: response of {n} bytes exceeds the {STAC_BODY_CAP}-byte limit"
+        ))),
+        Err(CappedBody::Transport(e)) => {
+            Err(CloudError::Network(format!("{what}: reading body: {e}")))
+        }
+    }
+}
+
+/// The start of an error response body, for messages; never more than
+/// 64 KiB is read.
+pub(crate) async fn error_body_snippet(resp: reqwest::Response) -> String {
+    match read_capped(resp, 64 << 10).await {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Err(_) => String::new(),
+    }
+}
+
 /// HTTP client for fetching byte ranges from remote files.
 pub struct HttpClient {
     client: Client,
@@ -356,13 +423,25 @@ impl HttpClient {
                 });
             }
 
-            match resp.bytes().await {
-                Ok(bytes) => return Ok(bytes.to_vec()),
-                Err(e) if is_transient_body_error(&e) && attempt < self.max_retries => {
+            // A 206 carries exactly the requested range; more is a server
+            // ignoring it (or hostile) and is refused before it is buffered.
+            match read_capped(resp, length).await {
+                Ok(bytes) => return Ok(bytes),
+                Err(CappedBody::TooLarge(n)) => {
+                    return Err(CloudError::Http {
+                        status: None,
+                        msg: format!(
+                            "{url}: range response of {n} bytes exceeds the {length} bytes requested"
+                        ),
+                    });
+                }
+                Err(CappedBody::Transport(e))
+                    if is_transient_body_error(&e) && attempt < self.max_retries =>
+                {
                     last_body_err = Some(e);
                     continue;
                 }
-                Err(e) => return Err(e.into()),
+                Err(CappedBody::Transport(e)) => return Err(e.into()),
             }
         }
 

@@ -343,10 +343,9 @@ impl StacClient {
             .await
             .map_err(|e| CloudError::Auth(format!("PC collection request failed: {e}")))?;
 
-        let coll_body: serde_json::Value = coll_resp
-            .json()
-            .await
-            .map_err(|e| CloudError::Auth(format!("parsing PC collection: {e}")))?;
+        let coll_body: serde_json::Value =
+            serde_json::from_str(&crate::http::read_text_capped(coll_resp, "PC collection").await?)
+                .map_err(|e| CloudError::Auth(format!("parsing PC collection: {e}")))?;
 
         let account = coll_body["msft:storage_account"]
             .as_str()
@@ -372,7 +371,7 @@ impl StacClient {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
+            let body = crate::http::error_body_snippet(resp).await;
             return Err(CloudError::Auth(format!(
                 "PC token returned HTTP {}: {}",
                 status,
@@ -380,10 +379,9 @@ impl StacClient {
             )));
         }
 
-        let body: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| CloudError::Auth(format!("parsing PC token: {e}")))?;
+        let body: serde_json::Value =
+            serde_json::from_str(&crate::http::read_text_capped(resp, "PC token").await?)
+                .map_err(|e| CloudError::Auth(format!("parsing PC token: {e}")))?;
 
         let token = body["token"]
             .as_str()
@@ -423,17 +421,14 @@ impl StacClient {
 
             match resp {
                 Ok(r) if r.status().is_success() => {
-                    let body = r
-                        .text()
-                        .await
-                        .map_err(|e| CloudError::Network(format!("reading response body: {e}")))?;
+                    let body = crate::http::read_text_capped(r, "STAC search").await?;
                     let col: StacItemCollection = serde_json::from_str(&body)
                         .map_err(|e| CloudError::Network(format!("parsing STAC response: {e}")))?;
                     return Ok(col);
                 }
                 Ok(r) => {
                     let status = r.status();
-                    let body = r.text().await.unwrap_or_default();
+                    let body = crate::http::error_body_snippet(r).await;
                     last_err = Some(CloudError::Network(format!(
                         "STAC search returned HTTP {}: {}",
                         status,
@@ -500,7 +495,7 @@ impl StacClient {
 
             if !resp.status().is_success() {
                 let status = resp.status();
-                let body = resp.text().await.unwrap_or_default();
+                let body = crate::http::error_body_snippet(resp).await;
                 return Err(CloudError::Network(format!(
                     "STAC pagination returned HTTP {}: {}",
                     status,
@@ -508,10 +503,7 @@ impl StacClient {
                 )));
             }
 
-            let body = resp
-                .text()
-                .await
-                .map_err(|e| CloudError::Network(format!("reading pagination body: {e}")))?;
+            let body = crate::http::read_text_capped(resp, "STAC pagination").await?;
             serde_json::from_str(&body)
                 .map_err(|e| CloudError::Network(format!("parsing pagination response: {e}")))
         }
@@ -557,7 +549,7 @@ impl StacClient {
             if resp.status().as_u16() == 429 || resp.status().is_server_error() {
                 // Rate limited or server error — retry
                 let status = resp.status();
-                let body = resp.text().await.unwrap_or_default();
+                let body = crate::http::error_body_snippet(resp).await;
                 last_err = Some(CloudError::Auth(format!(
                     "PC sign HTTP {} (attempt {}/{}): {}",
                     status,
@@ -570,7 +562,7 @@ impl StacClient {
 
             if !resp.status().is_success() {
                 let status = resp.status();
-                let body = resp.text().await.unwrap_or_default();
+                let body = crate::http::error_body_snippet(resp).await;
                 return Err(CloudError::Auth(format!(
                     "PC sign returned HTTP {}: {}",
                     status,
@@ -578,10 +570,9 @@ impl StacClient {
                 )));
             }
 
-            let body: serde_json::Value = resp
-                .json()
-                .await
-                .map_err(|e| CloudError::Auth(format!("parsing PC sign response: {e}")))?;
+            let body: serde_json::Value =
+                serde_json::from_str(&crate::http::read_text_capped(resp, "PC sign").await?)
+                    .map_err(|e| CloudError::Auth(format!("parsing PC sign response: {e}")))?;
 
             return body["href"]
                 .as_str()
