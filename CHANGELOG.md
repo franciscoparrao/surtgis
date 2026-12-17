@@ -8,6 +8,73 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+Fixes the 14 medium-severity findings of the December 2026 security audit
+(`docs/auditoria_2026-12/seguridad_hallazgos.md`) and 8 low ones on the
+same lines. Results of the algorithms do not change.
+
+### Changed
+
+- **`surtgis serve` (experimental): CORS is off by default.** Until 1.11.0
+  every route answered with permissive CORS, so any web page the operator
+  visited could read tiles, statistics and job listings from a server on
+  `127.0.0.1` and submit jobs. Name the origins of the viewers that load
+  tiles from another origin with `--cors-origin <origin>` (repeatable);
+  `--cors-origin '*'` restores the old behaviour. Same-origin pages (the
+  demo at `/`) and non-browser clients are unaffected.
+- `surtgis serve`: optional bearer token from the `SURTGIS_SERVE_TOKEN`
+  environment variable (never from argv, which `ps` and provenance would
+  expose). With it, every route except `/healthz` and `/` needs
+  `Authorization: Bearer <token>` or `?token=<token>`. Binding to a
+  non-loopback address without a token prints a warning.
+- `surtgis serve`: a server bound to loopback refuses requests whose
+  `Host` is not `localhost`, `127.0.0.1` or `[::1]` (421), against DNS
+  rebinding.
+
+### Security
+
+- `surtgis serve`: the `--allow` allowlist compares parsed URLs (scheme,
+  host, port and path on segment boundaries) instead of a string prefix.
+  `--allow https://data.example.cl` no longer admits
+  `https://data.example.cl.evil.net/` or `https://data.example.cl@evil.net/`;
+  URLs with credentials are refused and `--allow` entries are validated at
+  startup. Redirects are re-checked against the allowlist on every hop.
+- Remote reads (COG, STAC): redirects refuse `https` → `http` downgrades
+  and IP-literal internal targets (loopback, private, link-local such as
+  cloud metadata at 169.254.169.254, CGNAT). S3's regional 307 still
+  works.
+- COG reader: a crafted TIFF header can no longer hang or abort the
+  process. The IFD chain is checked for cycles and capped at 1024 IFDs;
+  each tiled IFD needs tile sides in 1..=65536, as many byte counts as
+  offsets and a decoded tile of at most 1 GiB; IFD sizes and offsets use
+  checked arithmetic; tag values are decoded only from the bytes
+  received, and external tag values above 64 MiB are refused.
+- Range responses are refused past the requested length while
+  streaming; STAC API responses are capped at 64 MiB.
+- `surtgis serve`: formulas over 2048 characters are refused, and the
+  formula parser (also `index_builder`) refuses nesting deeper than 64
+  levels or more than 4096 tokens instead of overflowing the stack. CPU
+  work holds its concurrency permit until it actually finishes, so
+  timed-out tiles cannot pile up; `/statistics` and the PCA fit share it.
+  One request reads at most 2^26 values, so a low-zoom tile over a large
+  file without overviews is refused instead of read in full. The metrics
+  label is a catalogue name or `other`, escaped; a missing local source
+  and one outside `--root` answer alike.
+- Provenance: command-line arguments are redacted like input sources
+  (query strings and `user:password@` removed, also inside
+  `--flag=URL`), so a signed URL typed on the command line no longer
+  ends up in the output GeoTIFF. `surtgis provenance` and `verify`
+  redact records written by older versions before printing them.
+- `fill_sinks` on a raster with fewer than 3 rows or columns returns the
+  DEM instead of reading out of bounds; `slope_geographic` and `breach`
+  use saturating loop bounds; `TiledProcessor::process` panics on an
+  output of a different shape instead of writing out of bounds.
+
+### Added
+
+- `surtgis_cloud::http::HttpClient::with_redirect_guard` and
+  `CogReader::open_with_client`, to read through a client whose
+  redirects must satisfy a caller check.
+
 ## [1.11.0] - 2026-12-16
 
 Fixes the 18 high-severity findings of the December 2026 fidelity audit
