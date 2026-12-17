@@ -88,6 +88,87 @@ fn read_local_range(path: &std::path::Path, _offset: u64, _length: u64) -> Resul
     })
 }
 
+/// Extra check applied to every redirect target (see
+/// [`HttpClient::with_redirect_guard`]). Returns `true` to follow.
+pub type RedirectGuard = Arc<dyn Fn(&reqwest::Url) -> bool + Send + Sync>;
+
+/// Maximum redirect hops followed (reqwest's own default).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+const MAX_REDIRECTS: usize = 10;
+
+/// Whether `host` is an IP literal in a range a remote raster has no
+/// business redirecting to: loopback, private (RFC 1918 / ULA),
+/// link-local (cloud metadata at 169.254.169.254), unspecified, or
+/// `localhost`.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn is_internal_host(host: &str) -> bool {
+    use std::net::IpAddr;
+    let h = host.trim_start_matches('[').trim_end_matches(']');
+    if h.eq_ignore_ascii_case("localhost") || h.to_ascii_lowercase().ends_with(".localhost") {
+        return true;
+    }
+    match h.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                // 100.64.0.0/10, carrier-grade NAT
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64)
+        }
+        Ok(IpAddr::V6(v6)) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_internal_host(&v4.to_string());
+            }
+            let seg0 = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (seg0 & 0xfe00) == 0xfc00 // unique local fc00::/7
+                || (seg0 & 0xffc0) == 0xfe80 // link-local fe80::/10
+        }
+        Err(_) => false,
+    }
+}
+
+/// Whether a redirect from `prev` to `next` is acceptable on its own
+/// terms: `https`, or `http` only when the previous hop was already
+/// plain `http`; and not an internal IP literal.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn redirect_hop_ok(prev: Option<&reqwest::Url>, next: &reqwest::Url) -> bool {
+    let scheme_ok = match next.scheme() {
+        "https" => true,
+        "http" => prev.is_some_and(|p| p.scheme() == "http"),
+        _ => false,
+    };
+    scheme_ok && !next.host_str().is_some_and(is_internal_host)
+}
+
+/// The redirect policy of every [`HttpClient`] (and the STAC client):
+/// S3's regional 307 still works, but a redirect cannot downgrade to
+/// `http`, reach an internal address given as an IP literal, or (with a
+/// `guard`) leave what the guard allows.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn safe_redirect_policy(guard: Option<RedirectGuard>) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= MAX_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        let ok = redirect_hop_ok(attempt.previous().last(), attempt.url())
+            && guard.as_ref().is_none_or(|g| g(attempt.url()));
+        if ok {
+            attempt.follow()
+        } else {
+            let msg = format!(
+                "redirect to {}://{} refused",
+                attempt.url().scheme(),
+                attempt.url().host_str().unwrap_or("")
+            );
+            attempt.error(msg)
+        }
+    })
+}
+
 /// HTTP client for fetching byte ranges from remote files.
 pub struct HttpClient {
     client: Client,
@@ -124,11 +205,38 @@ impl HttpClient {
     /// These changes target the "compute in Chile, data in Azure" deployment
     /// pattern documented in `BUG_RAM_V070_BUDGET_VS_REAL_MAULE_PC.md`, where
     /// network RTT dominates wall-clock and connection reuse matters most.
+    ///
+    /// Redirects (native targets) follow [`safe_redirect_policy`]: at most
+    /// 10 hops, no `https` → `http` downgrade and no IP-literal targets in
+    /// loopback, private or link-local ranges.
     pub fn new(request_timeout: Duration, max_retries: u32) -> Result<Self> {
+        Self::build(request_timeout, max_retries, None)
+    }
+
+    /// Like [`HttpClient::new`], but every redirect hop must also satisfy
+    /// `guard`. A server that only reads from an allowlist passes the
+    /// allowlist check here so a redirect from an allowed host cannot
+    /// reach a host outside it. On WASM the browser follows redirects and
+    /// the guard is not consulted.
+    pub fn with_redirect_guard(
+        request_timeout: Duration,
+        max_retries: u32,
+        guard: RedirectGuard,
+    ) -> Result<Self> {
+        Self::build(request_timeout, max_retries, Some(guard))
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+    fn build(
+        request_timeout: Duration,
+        max_retries: u32,
+        guard: Option<RedirectGuard>,
+    ) -> Result<Self> {
         let builder = Client::builder().timeout(request_timeout);
 
         #[cfg(not(target_arch = "wasm32"))]
         let builder = builder
+            .redirect(safe_redirect_policy(guard))
             .pool_max_idle_per_host(64)
             .pool_idle_timeout(Some(Duration::from_secs(60)))
             .tcp_nodelay(true)
@@ -691,6 +799,41 @@ fn coalesce_ranges(ranges: &[(u64, u64)], gap_tolerance: u64) -> Vec<CoalescedRa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redirect_hops_refuse_downgrade_and_internal_targets() {
+        let u = |s: &str| reqwest::Url::parse(s).unwrap();
+        let https = u("https://bucket.s3.amazonaws.com/k.tif");
+        // S3's regional 307 keeps working.
+        assert!(redirect_hop_ok(
+            Some(&https),
+            &u("https://bucket.s3.us-west-2.amazonaws.com/k.tif")
+        ));
+        // No https → http downgrade; http → http stays allowed.
+        assert!(!redirect_hop_ok(
+            Some(&https),
+            &u("http://example.org/k.tif")
+        ));
+        assert!(redirect_hop_ok(
+            Some(&u("http://a.example/x")),
+            &u("http://b.example/x")
+        ));
+        for internal in [
+            "https://169.254.169.254/latest/meta-data/",
+            "https://127.0.0.1:8080/",
+            "https://10.1.2.3/",
+            "https://192.168.0.1/",
+            "https://[::1]/",
+            "https://[fd00::1]/",
+            "https://[fe80::1]/",
+            "https://[::ffff:127.0.0.1]/",
+            "https://localhost/",
+            "https://100.64.0.1/",
+        ] {
+            assert!(!redirect_hop_ok(Some(&https), &u(internal)), "{internal}");
+        }
+        assert!(!redirect_hop_ok(Some(&https), &u("file:///etc/passwd")));
+    }
 
     #[test]
     fn is_transient_body_error_classification_is_documented() {

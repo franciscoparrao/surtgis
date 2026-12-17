@@ -31,6 +31,24 @@ use surtgis_core::warp::Bounds;
 
 use crate::error::ServeError;
 
+/// Most values (cells × bands) one request may read from a source:
+/// 2^26 ≈ 67 M, 512 MiB as f64. A tile needs about 0.1 M per band at the
+/// right overview; without one, a low-zoom tile over a large file would
+/// otherwise read the whole full-resolution image.
+pub const MAX_WINDOW_VALUES: u64 = 1 << 26;
+
+fn check_window_budget(cols: u64, rows: u64, bands: u64) -> Result<(), ServeError> {
+    let values = cols.saturating_mul(rows).saturating_mul(bands.max(1));
+    if values > MAX_WINDOW_VALUES {
+        return Err(ServeError::BadRequest(format!(
+            "this request would read {cols}×{rows}×{bands} values (limit {MAX_WINDOW_VALUES}): \
+             the source has no overview coarse enough for this zoom; zoom in or add \
+             overviews (e.g. gdaladdo, or rewrite it as a COG)"
+        )));
+    }
+    Ok(())
+}
+
 /// Which sources a deployment accepts.
 #[derive(Debug, Clone, Default)]
 pub struct SourceConfig {
@@ -51,6 +69,56 @@ pub enum Source {
     Ecw(PathBuf),
 }
 
+/// Check every `--allow` entry parses as an `http(s)` URL with a host and
+/// no credentials, query or fragment. Called once at startup.
+pub fn validate_allowlist(allow: &[String]) -> Result<(), String> {
+    for p in allow {
+        let u = url::Url::parse(p).map_err(|e| format!("--allow {p}: {e}"))?;
+        if !matches!(u.scheme(), "http" | "https") || u.host_str().is_none() {
+            return Err(format!("--allow {p}: must be an http(s) URL with a host"));
+        }
+        if !u.username().is_empty() || u.password().is_some() {
+            return Err(format!("--allow {p}: must not carry credentials"));
+        }
+        if u.query().is_some() || u.fragment().is_some() {
+            return Err(format!("--allow {p}: must not carry a query or fragment"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `url` falls under one of the `allow` prefixes, compared as
+/// parsed URLs: same scheme, host and port, no userinfo in `url`, and a
+/// path under the prefix path on a segment boundary. A raw string prefix
+/// would let `https://data.example.cl` match `https://data.example.cl.evil.net/`
+/// or `https://data.example.cl@evil.net/`.
+pub fn allowed(url: &url::Url, allow: &[String]) -> bool {
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    allow.iter().any(|p| {
+        let Ok(prefix) = url::Url::parse(p) else {
+            return false;
+        };
+        if prefix.scheme() != url.scheme()
+            || prefix.host_str() != url.host_str()
+            || prefix.port_or_known_default() != url.port_or_known_default()
+        {
+            return false;
+        }
+        let pp = prefix.path();
+        let up = url.path();
+        if pp.is_empty() || pp == "/" || pp.ends_with('/') {
+            up.starts_with(pp) || (pp.is_empty() && up.starts_with('/'))
+        } else {
+            up == pp
+                || up
+                    .strip_prefix(pp)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        }
+    })
+}
+
 impl Source {
     /// Validate `url` against the configuration.
     pub fn resolve(url: &str, cfg: &SourceConfig) -> Result<Source, ServeError> {
@@ -59,7 +127,9 @@ impl Source {
             return Err(ServeError::BadRequest("missing url".into()));
         }
         if url.starts_with("http://") || url.starts_with("https://") {
-            if cfg.allow.iter().any(|p| url.starts_with(p.as_str())) {
+            let parsed = url::Url::parse(url)
+                .map_err(|e| ServeError::BadRequest(format!("malformed source URL: {e}")))?;
+            if allowed(&parsed, &cfg.allow) {
                 return Ok(Source::Http(url.to_string()));
             }
             return Err(ServeError::Forbidden(
@@ -76,16 +146,21 @@ impl Source {
                 "local sources need --root <dir>".into(),
             ));
         };
+        // A missing file and a file outside the root answer the same way,
+        // and neither echoes the path: otherwise the difference is a
+        // file-existence oracle for the whole host filesystem.
+        let unavailable = || ServeError::NotFound("local source not found under --root".into());
         let candidate = if Path::new(url).is_absolute() {
             PathBuf::from(url)
         } else {
             root.join(url)
         };
-        let canonical = candidate
-            .canonicalize()
-            .map_err(|_| ServeError::NotFound(format!("source not found: {url}")))?;
+        if !candidate.starts_with(root) {
+            return Err(unavailable());
+        }
+        let canonical = candidate.canonicalize().map_err(|_| unavailable())?;
         if !canonical.starts_with(root) {
-            return Err(ServeError::Forbidden("local source outside --root".into()));
+            return Err(unavailable());
         }
         let is_ecw = canonical
             .extension()
@@ -310,6 +385,7 @@ impl Source {
                 ) else {
                     return Err(ServeError::Outside);
                 };
+                check_window_budget(pw.width as u64, pw.height as u64, info.bands as u64)?;
                 let (path, info) = (path.clone(), info.clone());
                 let bands = tokio::task::spawn_blocking(move || {
                     read_geotiff_window_bands::<f64, _>(&path, &info, level, &pw)
@@ -358,6 +434,10 @@ impl Source {
                     max_x: bounds.max_x,
                     max_y: bounds.max_y,
                 };
+                let ov = if level == 0 { None } else { Some(level) };
+                if let Some((rows, cols)) = reader.output_shape_for(&bbox, ov) {
+                    check_window_budget(cols as u64, rows as u64, reader.bands() as u64)?;
+                }
                 let rasters: Vec<Raster<f64>> = match reader
                     .read_bbox_bands::<f64>(&bbox, if level == 0 { None } else { Some(level) })
                     .await
@@ -551,13 +631,58 @@ mod tests {
             Source::resolve("https://evil.example/a.tif", &cfg),
             Err(ServeError::Forbidden(_))
         ));
+        // Prefix tricks that a raw string match would let through.
+        for evil in [
+            "https://example.org/cogs.evil.net/a.tif",
+            "https://example.org/cogs/../secret/a.tif",
+            "https://example.org@evil.net/cogs/a.tif",
+            "https://user:pw@example.org/cogs/a.tif",
+            "http://example.org/cogs/a.tif",
+            "https://example.org:8443/cogs/a.tif",
+        ] {
+            assert!(
+                matches!(Source::resolve(evil, &cfg), Err(ServeError::Forbidden(_))),
+                "{evil} must be refused"
+            );
+        }
+        let host_only = SourceConfig {
+            allow: vec!["https://data.example.cl".into()],
+            root: None,
+        };
+        assert!(matches!(
+            Source::resolve("https://data.example.cl/x.tif", &host_only),
+            Ok(Source::Http(_))
+        ));
+        assert!(matches!(
+            Source::resolve("https://data.example.cl.evil.net/x.tif", &host_only),
+            Err(ServeError::Forbidden(_))
+        ));
+        let no_slash = SourceConfig {
+            allow: vec!["https://example.org/cogs".into()],
+            root: None,
+        };
+        assert!(matches!(
+            Source::resolve("https://example.org/cogs/a.tif", &no_slash),
+            Ok(Source::Http(_))
+        ));
+        assert!(matches!(
+            Source::resolve("https://example.org/cogsecret/a.tif", &no_slash),
+            Err(ServeError::Forbidden(_))
+        ));
         assert!(matches!(
             Source::resolve("dem.tif", &cfg),
             Ok(Source::Local(_))
         ));
+        // Outside the root and missing answer alike (no existence oracle).
+        let outside = Source::resolve("/etc/passwd", &cfg)
+            .unwrap_err()
+            .to_string();
+        let missing = Source::resolve("nope.tif", &cfg).unwrap_err().to_string();
+        assert_eq!(outside, missing);
+        assert!(!outside.contains("passwd"));
         assert!(matches!(
             Source::resolve("../../etc/passwd", &cfg),
-            Err(ServeError::NotFound(_)) | Err(ServeError::Forbidden(_))
+            Err(ServeError::NotFound(_))
         ));
         assert!(matches!(
             Source::resolve("s3://bucket/key", &cfg),
@@ -572,6 +697,13 @@ mod tests {
             Source::resolve("https://example.org/cogs/a.tif", &no_root),
             Err(ServeError::Forbidden(_))
         ));
+    }
+
+    #[test]
+    fn window_budget_refuses_full_resolution_reads() {
+        assert!(check_window_budget(260, 260, 64).is_ok());
+        assert!(check_window_budget(100_000, 100_000, 1).is_err());
+        assert!(check_window_budget(u64::MAX, u64::MAX, u64::MAX).is_err());
     }
 
     #[test]

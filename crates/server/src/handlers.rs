@@ -136,6 +136,29 @@ fn png_response(bytes: Bytes, etag: &str, max_age: u32, cache_state: &'static st
     (StatusCode::OK, headers, bytes).into_response()
 }
 
+/// Run CPU work on the blocking pool while holding a `state.blocking`
+/// permit for as long as the closure runs. The per-request timeout drops
+/// the async future but not a blocking task already started; tying the
+/// permit to the closure keeps the work actually running bounded.
+pub(crate) async fn run_blocking<T, F>(state: &AppState, f: F) -> Result<T, ServeError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let permit = state
+        .blocking
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| ServeError::Compute("server shutting down".into()))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        f()
+    })
+    .await
+    .map_err(|e| ServeError::Compute(format!("compute task failed: {e}")))
+}
+
 /// Run `op` over `grid`: read the source window it needs, warp it onto
 /// the grid and apply the operator. Shared by tiles and `/statistics`.
 pub async fn compute_grid(
@@ -159,12 +182,11 @@ pub async fn compute_grid(
         ));
     }
     let op = op.clone();
-    tokio::task::spawn_blocking(move || -> Result<Raster<f64>, ServeError> {
+    run_blocking(state, move || -> Result<Raster<f64>, ServeError> {
         let warped = warp_window(&window.bands, &tf, &grid)?;
         op.run(&warped)
     })
-    .await
-    .map_err(|e| ServeError::Compute(format!("compute task failed: {e}")))?
+    .await?
 }
 
 fn warp_window(
@@ -203,7 +225,7 @@ async fn render_rgb(
         )));
     }
     let (lo, hi) = req.rescale.unwrap_or((0.0, 255.0));
-    tokio::task::spawn_blocking(move || -> Result<Bytes, ServeError> {
+    run_blocking(state, move || -> Result<Bytes, ServeError> {
         let picked: Vec<Raster<f64>> = bands.iter().map(|&i| window.bands[i - 1].clone()).collect();
         let warped = warp_window(&picked, &tf, &grid)?;
         let n = TILE_SIZE * TILE_SIZE;
@@ -230,8 +252,7 @@ async fn render_rgb(
             .map(Bytes::from)
             .map_err(|e| ServeError::Compute(e.to_string()))
     })
-    .await
-    .map_err(|e| ServeError::Compute(format!("render task failed: {e}")))?
+    .await?
 }
 
 /// Turn a `?ref=lon,lat` similarity reference into the vector of that
@@ -355,7 +376,7 @@ async fn pca_for_source(
     let window = source
         .read_window(&state.local, &state.pool, &bounds, side.max(16))
         .await?;
-    let fit = tokio::task::spawn_blocking(move || -> Result<PcaFit, ServeError> {
+    let fit = run_blocking(state, move || -> Result<PcaFit, ServeError> {
         let refs: Vec<&Raster<f64>> = window.bands.iter().collect();
         let model = PcaModel::fit_with(&refs, 3.min(refs.len()), Some(samples), dequantize)
             .map_err(|e| ServeError::Compute(format!("pca fit: {e}")))?;
@@ -381,8 +402,7 @@ async fn pca_for_source(
             .collect();
         Ok(PcaFit { model, ranges })
     })
-    .await
-    .map_err(|e| ServeError::Compute(format!("pca task failed: {e}")))??;
+    .await??;
     let fit = Arc::new(fit);
     state
         .pca_cache
@@ -413,7 +433,7 @@ async fn render_pca(
         .read_window(&state.local, &state.pool, &src_bounds, grid.cols)
         .await?;
     let rescale = req.rescale;
-    tokio::task::spawn_blocking(move || -> Result<Bytes, ServeError> {
+    run_blocking(state, move || -> Result<Bytes, ServeError> {
         let warped = warp_window(&window.bands, &tf, &grid)?;
         let refs: Vec<&Raster<f64>> = warped.iter().collect();
         let scores = fit
@@ -449,8 +469,7 @@ async fn render_pca(
             .map(Bytes::from)
             .map_err(|e| ServeError::Compute(e.to_string()))
     })
-    .await
-    .map_err(|e| ServeError::Compute(format!("render task failed: {e}")))?
+    .await?
 }
 
 /// Parsed request pieces shared by the endpoints.
@@ -504,7 +523,7 @@ pub async fn render_tile(
     }
     let result = compute_grid(state, &req.source, &req.op, grid).await?;
     let (scheme, rescale, default_range) = (req.scheme, req.rescale, req.op.default_range());
-    tokio::task::spawn_blocking(move || -> Result<Bytes, ServeError> {
+    run_blocking(state, move || -> Result<Bytes, ServeError> {
         let tile = crop_gutter(&result, gutter);
         let params = match rescale.or(default_range) {
             Some((min, max)) => ColormapParams::with_range(scheme, min, max),
@@ -515,8 +534,7 @@ pub async fn render_tile(
             .map(Bytes::from)
             .map_err(|e| ServeError::Compute(e.to_string()))
     })
-    .await
-    .map_err(|e| ServeError::Compute(format!("render task failed: {e}")))?
+    .await?
 }
 
 /// Hash of everything but the tile address: the folder of the L2 layout.
@@ -559,12 +577,21 @@ fn etag_for(z: u8, x: u32, y: u32, q: &TileQuery) -> String {
     format!("{:016x}", h.finish())
 }
 
+/// Metrics/TileJSON label of the operator: a catalogue name, or `other`
+/// for anything the client made up. The raw `?alg=` never becomes a
+/// label, so it can neither grow the metrics map without bound nor
+/// inject lines into the Prometheus exposition.
 fn alg_label(q: &TileQuery) -> String {
     if q.formula.is_some() {
-        "formula".into()
-    } else {
-        q.alg.clone().unwrap_or_else(|| "value".into())
+        return "formula".into();
     }
+    let Some(alg) = q.alg.as_deref() else {
+        return "value".into();
+    };
+    algorithms::catalog()
+        .into_iter()
+        .find(|a| a.name.eq_ignore_ascii_case(alg))
+        .map_or_else(|| "other".into(), |a| a.name.to_string())
 }
 
 /// `GET /tiles/{z}/{x}/{y}.png?url=…`
@@ -771,7 +798,7 @@ pub async fn statistics(
         epsg: TILE_EPSG,
     };
     let result = compute_grid(&state, &req.source, &req.op, grid).await?;
-    let stats = tokio::task::spawn_blocking(move || {
+    let stats = run_blocking(&state, move || {
         let tile = crop_gutter(&result, gutter);
         let mut v: Vec<f64> = tile
             .data()
@@ -800,8 +827,7 @@ pub async fn statistics(
             "rescale": format!("{},{}", pct(0.02), pct(0.98)),
         })
     })
-    .await
-    .map_err(|e| ServeError::Compute(format!("statistics task failed: {e}")))?;
+    .await?;
     Ok(axum::Json(stats))
 }
 

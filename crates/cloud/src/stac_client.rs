@@ -198,6 +198,7 @@ impl StacClient {
         #[cfg(not(target_arch = "wasm32"))]
         let builder = builder
             .timeout(options.request_timeout)
+            .redirect(crate::http::safe_redirect_policy(None))
             .pool_max_idle_per_host(64)
             .pool_idle_timeout(Some(std::time::Duration::from_secs(60)))
             .tcp_nodelay(true)

@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use surtgis_cloud::http::HttpClient;
 use surtgis_cloud::{CogReader, CogReaderOptions};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
@@ -25,6 +26,8 @@ pub struct ReaderPool {
     entries: Mutex<HashMap<String, Entry>>,
     per_url: usize,
     ttl: Duration,
+    /// HTTP client for remote readers; `None` uses the shared one.
+    client: Option<Arc<HttpClient>>,
 }
 
 impl ReaderPool {
@@ -34,6 +37,16 @@ impl ReaderPool {
             entries: Mutex::new(HashMap::new()),
             per_url: per_url.max(1),
             ttl,
+            client: None,
+        }
+    }
+
+    /// Like [`ReaderPool::new`], opening every reader through `client`
+    /// (the server passes one whose redirects must stay in the allowlist).
+    pub fn with_client(per_url: usize, ttl: Duration, client: Arc<HttpClient>) -> Self {
+        Self {
+            client: Some(client),
+            ..Self::new(per_url, ttl)
         }
     }
 
@@ -62,9 +75,14 @@ impl ReaderPool {
             return Ok(guard);
         }
         if can_open {
-            let reader = CogReader::open(url, CogReaderOptions::default())
-                .await
-                .map_err(|e| ServeError::Source(format!("failed to open {url}: {e}")))?;
+            let opened = match &self.client {
+                Some(c) => {
+                    CogReader::open_with_client(url, CogReaderOptions::default(), c.clone()).await
+                }
+                None => CogReader::open(url, CogReaderOptions::default()).await,
+            };
+            let reader =
+                opened.map_err(|e| ServeError::Source(format!("failed to open {url}: {e}")))?;
             let arc = Arc::new(AsyncMutex::new(reader));
             let guard = arc.clone().try_lock_owned().expect("fresh mutex");
             let mut g = self.entries.lock().unwrap();

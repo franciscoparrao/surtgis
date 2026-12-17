@@ -23,6 +23,7 @@
 
 #![deny(missing_docs)]
 
+pub mod access;
 pub mod algorithms;
 pub mod cache;
 pub mod error;
@@ -72,6 +73,11 @@ pub struct ServerConfig {
     /// Folder for job outputs; default `<root>/_jobs`. Must lie under
     /// `root` to be servable.
     pub jobs_dir: Option<PathBuf>,
+    /// Origins allowed to read responses cross-origin (`*` = any); empty
+    /// = no CORS headers.
+    pub cors_origins: Vec<String>,
+    /// Bearer token required on every request except `/healthz`.
+    pub token: Option<String>,
 }
 
 impl Default for ServerConfig {
@@ -87,6 +93,8 @@ impl Default for ServerConfig {
             max_inflight: 64,
             pool_per_url: 4,
             jobs_dir: None,
+            cors_origins: Vec::new(),
+            token: None,
         }
     }
 }
@@ -121,6 +129,12 @@ pub struct AppState {
     pub ref_cache: std::sync::Mutex<std::collections::HashMap<String, Vec<f64>>>,
     /// PCA fits, keyed by source.
     pub pca_cache: std::sync::Mutex<std::collections::HashMap<String, Arc<algorithms::PcaFit>>>,
+    /// Token and `Host` policy.
+    pub access: access::AccessPolicy,
+    /// Bounds CPU work actually running on the blocking pool. Unlike
+    /// `inflight`, a permit is held until the blocking closure returns,
+    /// so a timed-out request cannot leave unbounded work behind.
+    pub blocking: Arc<tokio::sync::Semaphore>,
 }
 
 impl AppState {
@@ -133,13 +147,27 @@ impl AppState {
             ),
             None => None,
         };
+        source::validate_allowlist(&cfg.allow).map_err(|e| anyhow::anyhow!(e))?;
+        // Redirects must stay inside the allowlist: a redirect from an
+        // allowed host to an internal one would otherwise bypass it.
+        let allow = cfg.allow.clone();
+        let client = surtgis_cloud::http::HttpClient::with_redirect_guard(
+            Duration::from_secs(30),
+            3,
+            Arc::new(move |u: &url::Url| source::allowed(u, &allow)),
+        )
+        .map_err(|e| anyhow::anyhow!("HTTP client: {e}"))?;
         Ok(Self {
             sources: SourceConfig {
                 allow: cfg.allow.clone(),
                 root: root.clone(),
             },
             local: LocalCache::default(),
-            pool: pool::ReaderPool::new(cfg.pool_per_url, Duration::from_secs(300)),
+            pool: pool::ReaderPool::with_client(
+                cfg.pool_per_url,
+                Duration::from_secs(300),
+                Arc::new(client),
+            ),
             tile_cache: cache::ByteLru::new(cfg.cache_mb << 20, |b: &Bytes| b.len()),
             disk: match &cfg.cache_dir {
                 Some(dir) => Some(
@@ -177,13 +205,24 @@ impl AppState {
                 (None, None) => None,
             },
             job_worker: tokio::sync::Semaphore::new(1),
+            access: access::AccessPolicy {
+                token: cfg.token.clone().filter(|t| !t.is_empty()),
+                loopback_hosts_only: cfg.bind.ip().is_loopback(),
+            },
+            blocking: Arc::new(tokio::sync::Semaphore::new(cfg.max_inflight.max(1))),
         })
     }
 }
 
-/// The application router over `state`.
+/// The application router over `state`, without CORS (see
+/// [`router_with_cors`]).
 pub fn router(state: Arc<AppState>) -> Router {
-    Router::new()
+    router_with_cors(state, None)
+}
+
+/// The application router over `state`, with an optional CORS layer.
+pub fn router_with_cors(state: Arc<AppState>, cors: Option<CorsLayer>) -> Router {
+    let app = Router::new()
         .route("/", get(handlers::demo))
         .route("/healthz", get(handlers::healthz))
         .route("/metrics", get(handlers::metrics))
@@ -194,18 +233,38 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/jobs", get(handlers::list_jobs).post(handlers::post_job))
         .route("/jobs/{id}", get(handlers::get_job))
         .route("/tiles/{z}/{x}/{y}", get(handlers::tile))
-        .layer(CorsLayer::permissive())
-        .layer(
-            TraceLayer::new_for_http()
-                .on_failure(tower_http::trace::DefaultOnFailure::new().level(tracing::Level::WARN)),
-        )
-        .with_state(state)
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            access::enforce,
+        ));
+    let app = match cors {
+        Some(c) => app.layer(c),
+        None => app,
+    };
+    app.layer(
+        TraceLayer::new_for_http()
+            .on_failure(tower_http::trace::DefaultOnFailure::new().level(tracing::Level::WARN)),
+    )
+    .with_state(state)
 }
 
 /// Serve until Ctrl-C.
 pub async fn serve(cfg: ServerConfig) -> anyhow::Result<()> {
+    let cors = access::cors_layer(&cfg.cors_origins).map_err(|e| anyhow::anyhow!(e))?;
     let state = Arc::new(AppState::new(&cfg)?);
-    let app = router(state);
+    if !cfg.bind.ip().is_loopback() && state.access.token.is_none() {
+        tracing::warn!(
+            bind = %cfg.bind,
+            "listening on a non-loopback address without a token: anyone who can reach \
+             this port can read sources and submit jobs (set SURTGIS_SERVE_TOKEN)"
+        );
+        eprintln!(
+            "warning: --bind {} is reachable from other hosts and no token is set; \
+             set SURTGIS_SERVE_TOKEN to require `Authorization: Bearer <token>`",
+            cfg.bind
+        );
+    }
+    let app = router_with_cors(state, cors);
     let listener = tokio::net::TcpListener::bind(cfg.bind).await?;
     tracing::info!(
         bind = %cfg.bind,

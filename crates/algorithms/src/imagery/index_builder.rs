@@ -209,7 +209,19 @@ struct Parser {
     /// The formula calls `isnan(...)`: nodata cells must reach the
     /// evaluator as NaN instead of short-circuiting to a NaN result.
     uses_isnan: bool,
+    /// Current nesting of `parse_expr` / `parse_unary` calls.
+    depth: usize,
 }
+
+/// Deepest nesting of parentheses, function calls and unary or power
+/// chains a formula may have. Real spectral indices nest a handful of
+/// levels; the limit keeps a hostile formula (`((((…` sent to the tile
+/// server) from overflowing the stack, which aborts the process.
+pub const MAX_FORMULA_DEPTH: usize = 64;
+
+/// Most tokens a formula may have. Bounds the left-deep `a+a+a+…` trees
+/// whose evaluation and drop also recurse once per operator.
+pub const MAX_FORMULA_TOKENS: usize = 4096;
 
 impl Parser {
     fn new(tokens: Vec<Token>) -> Self {
@@ -218,7 +230,21 @@ impl Parser {
             pos: 0,
             band_names: Vec::new(),
             uses_isnan: false,
+            depth: 0,
         }
+    }
+
+    /// Run `f` one nesting level deeper, refusing past [`MAX_FORMULA_DEPTH`].
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if self.depth >= MAX_FORMULA_DEPTH {
+            return Err(Error::Algorithm(format!(
+                "formula nests deeper than {MAX_FORMULA_DEPTH} levels"
+            )));
+        }
+        self.depth += 1;
+        let r = f(self);
+        self.depth -= 1;
+        r
     }
 
     fn peek(&self) -> Option<&Token> {
@@ -247,6 +273,10 @@ impl Parser {
     /// Parse: expr = term (('+' | '-') term)*
     /// Lowest precedence: comparisons over additive expressions.
     fn parse_expr(&mut self) -> Result<Expr> {
+        self.nested(Self::parse_expr_inner)
+    }
+
+    fn parse_expr_inner(&mut self) -> Result<Expr> {
         let mut left = self.parse_additive()?;
         while let Some(Token::Cmp(op)) = self.peek() {
             let op = *op;
@@ -298,6 +328,10 @@ impl Parser {
 
     /// Parse: unary = ('-' | '+') unary | power
     fn parse_unary(&mut self) -> Result<Expr> {
+        self.nested(Self::parse_unary_inner)
+    }
+
+    fn parse_unary_inner(&mut self) -> Result<Expr> {
         match self.peek() {
             Some(Token::Op('-')) => {
                 self.advance();
@@ -494,6 +528,12 @@ pub fn index_builder(formula: &str, bands: &HashMap<&str, &Raster<f64>>) -> Resu
 
     // Parse formula
     let tokens = tokenize(formula)?;
+    if tokens.len() > MAX_FORMULA_TOKENS {
+        return Err(Error::Algorithm(format!(
+            "formula has {} tokens (limit {MAX_FORMULA_TOKENS})",
+            tokens.len()
+        )));
+    }
     let n_tokens = tokens.len();
     let mut parser = Parser::new(tokens);
     let expr = parser.parse_expr()?;
@@ -579,6 +619,23 @@ pub fn index_builder(formula: &str, bands: &HashMap<&str, &Raster<f64>>) -> Resu
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hostile_formulas_error_instead_of_overflowing() {
+        let n = Raster::<f64>::new(2, 2);
+        let mut bands = HashMap::new();
+        bands.insert("N", &n);
+        let deep = format!("{}N{}", "(".repeat(100_000), ")".repeat(100_000));
+        assert!(index_builder(&deep, &bands).is_err());
+        let neg = format!("{}N", "-".repeat(100_000));
+        assert!(index_builder(&neg, &bands).is_err());
+        let pow = vec!["N"; 50_000].join("**");
+        assert!(index_builder(&pow, &bands).is_err());
+        let long = vec!["N"; 10_000].join("+");
+        assert!(index_builder(&long, &bands).is_err());
+        // Ordinary nesting still parses.
+        assert!(index_builder("((N - 0.1) / (N + 0.1)) ** 2", &bands).is_ok());
+    }
+
     use super::*;
     use crate::imagery::{SaviParams, gndvi, mndwi, nbr, ndmi, ndvi, savi};
     use surtgis_core::GeoTransform;

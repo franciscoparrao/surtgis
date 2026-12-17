@@ -205,8 +205,21 @@ impl CogReader {
     /// backing a catalog item do not change mid-run; it is not safe to rely
     /// on for URLs whose content can mutate during a process's lifetime.
     pub async fn open(url: &str, options: CogReaderOptions) -> Result<Self> {
-        surtgis_core::provenance::observe_input(url);
         let client = Self::client_for(&options)?;
+        Self::open_with_client(url, options, client).await
+    }
+
+    /// Open a COG through a caller-supplied [`HttpClient`] instead of the
+    /// shared one, e.g. one built with
+    /// [`HttpClient::with_redirect_guard`] so redirects stay inside an
+    /// allowlist. `options.request_timeout` and `options.max_retries` are
+    /// ignored: the client's own settings apply.
+    pub async fn open_with_client(
+        url: &str,
+        options: CogReaderOptions,
+        client: Arc<HttpClient>,
+    ) -> Result<Self> {
+        surtgis_core::provenance::observe_input(url);
         let auth = options.auth.as_ref();
 
         let cache_key = cache_key_for_url(url).to_string();

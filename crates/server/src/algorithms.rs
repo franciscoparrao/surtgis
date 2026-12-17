@@ -237,6 +237,10 @@ fn parse_bands(bands: Option<&str>) -> Result<Vec<(String, usize)>, ServeError> 
 }
 
 impl Op {
+    /// Longest `?formula=` accepted. The longest index in the Awesome
+    /// Spectral Indices catalogue is a few hundred characters.
+    pub const MAX_FORMULA_CHARS: usize = 2048;
+
     /// Build the operator from the query parameters.
     pub fn parse(
         alg: Option<&str>,
@@ -252,6 +256,12 @@ impl Op {
                 return Err(ServeError::BadRequest(
                     "formula and alg are mutually exclusive".into(),
                 ));
+            }
+            if expr.len() > Self::MAX_FORMULA_CHARS {
+                return Err(ServeError::BadRequest(format!(
+                    "formula longer than {} characters",
+                    Self::MAX_FORMULA_CHARS
+                )));
             }
             let bands = parse_bands(bands)?;
             if bands.is_empty() {
