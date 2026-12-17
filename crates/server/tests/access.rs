@@ -13,7 +13,7 @@ async fn spawn(token: Option<&str>, cors: &[&str]) -> std::net::SocketAddr {
         cors_origins: cors.iter().map(|s| s.to_string()).collect(),
         ..ServerConfig::default()
     };
-    let cors = access::cors_layer(&cfg.cors_origins).unwrap();
+    let cors = access::cors_layer_for(&cfg.cors_origins, cfg.token.is_some()).unwrap();
     let state = Arc::new(AppState::new(&cfg).unwrap());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -101,4 +101,23 @@ async fn cors_is_off_unless_an_origin_is_named() {
         .await
         .to_ascii_lowercase();
     assert!(head.contains("access-control-allow-origin: https://viewer.example"));
+}
+
+#[tokio::test]
+async fn token_opens_cors_to_any_origin() {
+    let addr = spawn(Some("s3cret"), &[]).await;
+    let head = get(
+        addr,
+        "/algorithms",
+        &[
+            ("Origin", "https://viewer.example"),
+            ("Authorization", "Bearer s3cret"),
+        ],
+    )
+    .await
+    .to_ascii_lowercase();
+    assert!(head.contains("access-control-allow-origin: *"), "{head}");
+    // Open CORS without the token still reads nothing.
+    let head = get(addr, "/algorithms", &[("Origin", "https://evil.example")]).await;
+    assert_eq!(status(&head), 401);
 }

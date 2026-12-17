@@ -519,8 +519,9 @@ pub enum Commands {
         #[arg(long)]
         jobs_dir: Option<PathBuf>,
         /// Origin allowed to read responses from a browser page on another
-        /// origin (repeatable; `*` = any). Default: none, same-origin only.
-        /// The token, if any, is read from SURTGIS_SERVE_TOKEN
+        /// origin (repeatable; `*` = any). Default: any origin when
+        /// SURTGIS_SERVE_TOKEN is set (the token protects the data),
+        /// same-origin only when it is not
         #[arg(long = "cors-origin")]
         cors_origin: Vec<String>,
     },

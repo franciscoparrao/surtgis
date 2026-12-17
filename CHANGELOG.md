@@ -8,6 +8,17 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Changed
+
+- `surtgis serve`: with a token (`SURTGIS_SERVE_TOKEN`) and no
+  `--cors-origin`, CORS is open to any origin again, as up to 1.11.0, so
+  web viewers on other origins keep working without extra flags. A page
+  on another origin can send requests but cannot present the token, so
+  it still reads nothing. Without a token the 1.11.1 default stays:
+  same-origin only unless `--cors-origin` names the viewers.
+- `surtgis_server::access::cors_layer_for(origins, has_token)` builds
+  that layer; `cors_layer` is unchanged.
+
 ## [1.11.1] - 2026-12-17
 
 Fixes the 14 medium-severity findings of the December 2026 security audit
