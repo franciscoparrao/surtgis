@@ -103,6 +103,19 @@ pub async fn enforce(State(state): State<Arc<AppState>>, req: Request, next: Nex
     next.run(req).await
 }
 
+/// CORS for a deployment: the named origins if any, otherwise any origin
+/// when a token is required, otherwise none.
+///
+/// With a token, open CORS is safe: a foreign page can send requests but
+/// cannot present the token, so it reads nothing but 401s. Without one,
+/// open CORS would let any page the operator visits read a local server.
+pub fn cors_layer_for(origins: &[String], has_token: bool) -> Result<Option<CorsLayer>, String> {
+    if origins.is_empty() && has_token {
+        return cors_layer(&["*".to_string()]);
+    }
+    cors_layer(origins)
+}
+
 /// CORS for the named origins; `*` allows any origin (the pre-1.11.1
 /// behaviour). No origins → no CORS headers: only same-origin pages
 /// (the demo at `/`) and non-browser clients can read responses.

@@ -41,6 +41,11 @@ SURTGIS_SERVE_TOKEN="$(openssl rand -hex 24)" \
   surtgis serve --bind 0.0.0.0:8080 --root /data --cors-origin https://viewer.example
 ```
 
+With a token and no `--cors-origin`, any origin may call the server
+from a browser (as up to 1.11.0): a page that does not know the token
+gets only 401s. Without a token, browsers on other origins are refused
+unless `--cors-origin` names them.
+
 A server bound to a non-loopback address without a token prints a
 warning: anyone who can reach the port can read sources and submit jobs.
 

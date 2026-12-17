@@ -74,7 +74,7 @@ pub struct ServerConfig {
     /// `root` to be servable.
     pub jobs_dir: Option<PathBuf>,
     /// Origins allowed to read responses cross-origin (`*` = any); empty
-    /// = no CORS headers.
+    /// = any origin when `token` is set, none otherwise.
     pub cors_origins: Vec<String>,
     /// Bearer token required on every request except `/healthz`.
     pub token: Option<String>,
@@ -250,7 +250,9 @@ pub fn router_with_cors(state: Arc<AppState>, cors: Option<CorsLayer>) -> Router
 
 /// Serve until Ctrl-C.
 pub async fn serve(cfg: ServerConfig) -> anyhow::Result<()> {
-    let cors = access::cors_layer(&cfg.cors_origins).map_err(|e| anyhow::anyhow!(e))?;
+    let has_token = cfg.token.as_ref().is_some_and(|t| !t.is_empty());
+    let cors =
+        access::cors_layer_for(&cfg.cors_origins, has_token).map_err(|e| anyhow::anyhow!(e))?;
     let state = Arc::new(AppState::new(&cfg)?);
     if !cfg.bind.ip().is_loopback() && state.access.token.is_none() {
         tracing::warn!(
