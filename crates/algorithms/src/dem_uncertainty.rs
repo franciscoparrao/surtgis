@@ -99,6 +99,9 @@ impl Derivative {
 
 /// Compute `derivative` on `dem`. NaN marks cells without a value
 /// (nodata, edges, flats for aspect).
+// The params structs are `non_exhaustive` for downstream crates; this
+// module keeps the same build-from-default style.
+#[allow(clippy::field_reassign_with_default)]
 pub fn derive(dem: &Raster<f64>, derivative: &Derivative) -> Result<Raster<f64>> {
     let slope_deg = |dem: &Raster<f64>| {
         let mut p = SlopeParams::default();
@@ -485,6 +488,13 @@ pub struct MonteCarloParams {
     pub realizations: usize,
     /// Seed; the same seed gives the same result.
     pub seed: u64,
+    /// Per-cell standard deviation of the error, aligned with the DEM
+    /// (heteroscedastic error, e.g. larger on steep slopes or under
+    /// vegetation). When set, the error is `sd_map(x) · z(x)` where `z`
+    /// is the field of `error` rescaled to unit variance: the components
+    /// then only set the correlation structure (ranges and their
+    /// relative weights), not the magnitude. NaN cells get no value.
+    pub sd_map: Option<Raster<f64>>,
 }
 
 /// Monte Carlo uncertainty of `derivative` on `dem` under `params.error`.
@@ -519,12 +529,32 @@ pub fn monte_carlo(
         )));
     }
     let (rows, cols) = dem.shape();
+    let sd_map = match &params.sd_map {
+        Some(m) => {
+            surtgis_core::raster::check_aligned(&[dem, m])
+                .map_err(|e| Error::Algorithm(format!("sd map is not on the DEM grid: {e}")))?;
+            if m.data().iter().any(|v| *v < 0.0) {
+                return Err(Error::Algorithm("sd map has negative values".into()));
+            }
+            let mut m = derive(m, &Derivative::Elevation)?; // nodata → NaN
+            let unit = 1.0 / params.error.total_sd();
+            m.data_mut().mapv_inplace(|v| v * unit);
+            Some(m)
+        }
+        None => None,
+    };
     let base = derive(dem, &Derivative::Elevation)?;
     let mut acc = Accumulator::new(rows, cols, derivative.is_circular());
     for k in 0..params.realizations {
         let noise = error_field(rows, cols, cw, &params.error, params.seed, k as u64)?;
         let mut real = base.clone();
-        real.data_mut().zip_mut_with(&noise, |z, e| *z += e);
+        match &sd_map {
+            Some(m) => ndarray::Zip::from(real.data_mut())
+                .and(&noise)
+                .and(m.data())
+                .for_each(|z, e, s| *z += e * s),
+            None => real.data_mut().zip_mut_with(&noise, |z, e| *z += e),
+        }
         let d = derive(&real, derivative)?;
         acc.add(&d)?;
         if let Some(p) = progress.as_mut() {
@@ -650,6 +680,7 @@ mod tests {
             error: ErrorModel::single(sigma, 0.0),
             realizations: 400,
             seed: 1,
+            sd_map: None,
         };
         let st = monte_carlo(&dem, &Derivative::Slope, &p, None).unwrap();
         let sd_p = (12.0f64).sqrt() * sigma / (8.0 * cell);
@@ -666,6 +697,44 @@ mod tests {
         );
         let mean = st.mean.data()[[30, 30]];
         assert!((mean - g.atan().to_degrees()).abs() < 0.1, "mean {mean}");
+    }
+
+    #[test]
+    fn sd_map_sets_the_error_magnitude_per_cell() {
+        let dem = grid(80, 80, 30.0, |_, _| 500.0);
+        // Left half sd 1 m, right half sd 3 m; the components only give
+        // the correlation shape (their own sd is irrelevant).
+        let sd = grid(80, 80, 30.0, |_, j| if j < 40 { 1.0 } else { 3.0 });
+        let p = MonteCarloParams {
+            error: ErrorModel {
+                components: vec![
+                    ErrorComponent {
+                        sd: 5.0,
+                        range: 0.0,
+                    },
+                    ErrorComponent {
+                        sd: 5.0,
+                        range: 150.0,
+                    },
+                ],
+            },
+            realizations: 300,
+            seed: 9,
+            sd_map: Some(sd),
+        };
+        let st = monte_carlo(&dem, &Derivative::Elevation, &p, None).unwrap();
+        let mean_sd = |c0: usize, c1: usize| {
+            let mut s = 0.0;
+            for i in 0..80 {
+                for j in c0..c1 {
+                    s += st.sd.data()[[i, j]];
+                }
+            }
+            s / (80 * (c1 - c0)) as f64
+        };
+        let (l, r) = (mean_sd(0, 40), mean_sd(40, 80));
+        assert!((l - 1.0).abs() < 0.05, "left sd {l}");
+        assert!((r - 3.0).abs() < 0.15, "right sd {r}");
     }
 
     #[test]
@@ -713,6 +782,7 @@ mod tests {
             error: ErrorModel::single(1.0, 90.0),
             realizations: 8,
             seed: 2,
+            sd_map: None,
         };
         let st = monte_carlo(&dem, &Derivative::Streams { threshold: 20.0 }, &p, None).unwrap();
         assert!(
@@ -734,6 +804,7 @@ mod tests {
             error: ErrorModel::single(1.0, 0.0),
             realizations: 2,
             seed: 0,
+            sd_map: None,
         };
         assert!(monte_carlo(&dem, &Derivative::Slope, &p, None).is_err());
     }

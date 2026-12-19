@@ -8,6 +8,15 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Added
+
+- `surtgis uncertainty monte-carlo --rmse-raster <sd.tif>`
+  (EXPERIMENTAL): heteroscedastic DEM error. The raster gives the error
+  standard deviation per cell (e.g. growing with slope or under
+  canopy) and the error is `sd(x) · z(x)`, with `z` the correlated field
+  of `--range`/`--error` rescaled to unit variance, as in xDEM. Library:
+  `MonteCarloParams::sd_map`.
+
 ## [1.12.0] - 2026-12-19
 
 ### Added

@@ -45,6 +45,32 @@ surtgis uncertainty monte-carlo dem_utm.tif -o out/ \
 - The DEM must be projected with square cells; reproject first
   (`surtgis reproject --to 32719`).
 
+### Error that changes across the DEM
+
+DEM error is rarely uniform: it grows on steep slopes, under canopy and
+in shadowed or voided areas (Hugonnet et al. 2022). Give its standard
+deviation per cell as a raster with `--rmse-raster`; `--range` (or the
+`--error` components) then only sets how the error is correlated, not
+its size:
+
+```bash
+# sd = 1 m on flat ground, + 4 m per unit of tan(slope)
+surtgis terrain slope dem_utm.tif slope_pct.tif --units percent
+surtgis imagery calc --expression "1 + 0.04 * S" --band S=slope_pct.tif sd.tif
+surtgis uncertainty monte-carlo dem_utm.tif -o out/ -d hand \
+  --rmse-raster sd.tif --range 150 -n 100
+```
+
+The raster is resampled onto the DEM grid if needed; NaN cells get no
+value. A good sd raster comes from the differences between the DEM and
+reference points (GNSS, LiDAR) binned by slope or land cover.
+
+It changes where the uncertainty lands. On Copernicus GLO-30 over Macul,
+with the sd map above against a uniform error of the same RMS (2.83 m),
+both with a 150 m range and 100 realizations, the median slope sd is
+1.01° instead of 1.99° on gentle ground (slope < 15 %) and 2.06° instead
+of 1.52° on steep ground (> 60 %).
+
 The correlation range matters as much as the RMSE. On a 10 m synthetic
 DEM with a 2 m RMSE, the median slope standard deviation is 2.55° with
 uncorrelated error and 0.48° with a 300 m range: smooth error tilts the

@@ -47,6 +47,7 @@ Options:
       --range <RANGE>                Practical correlation range of that error, map units (0 = uncorrelated; correlation 0.05 at this distance, Gaussian model) [default: 0]
       --error <ERROR>                Extra error component `sd=<m>,range=<m>` (repeatable), e.g. a short- and a long-range component from a variogram fit
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
+      --rmse-raster <RMSE_RASTER>    Raster of the error standard deviation per cell, metres (heteroscedastic error: larger on steep slopes, under canopy…). With it, --rmse/--error only set the correlation structure (ranges and relative weights) and may be omitted (one component of range --range). Resampled onto the DEM grid if needed
   -n, --realizations <REALIZATIONS>  Number of realizations [default: 100]
       --seed <SEED>                  Random seed (same seed, same result, any thread count) [default: 0]
   -h, --help                         Print help

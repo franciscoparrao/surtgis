@@ -25,12 +25,17 @@ pub fn handle(cmd: UncertaintyCommands, compress: bool) -> Result<()> {
             rmse,
             range,
             error,
+            rmse_raster,
             realizations,
             seed,
         } => {
             let derivative = parse_derivative(&derivative, threshold)?;
-            let model = error_model(rmse, range, &error)?;
+            let model = error_model(rmse, range, &error, rmse_raster.is_some())?;
             let dem = read_dem(&input)?;
+            let sd_map = match &rmse_raster {
+                Some(p) => Some(align_to(&read_dem(p)?, &dem, p)?),
+                None => None,
+            };
             let start = Instant::now();
             let pb = indicatif::ProgressBar::new(realizations as u64);
             pb.set_style(
@@ -46,16 +51,37 @@ pub fn handle(cmd: UncertaintyCommands, compress: bool) -> Result<()> {
                     error: model.clone(),
                     realizations,
                     seed,
+                    sd_map,
                 },
                 Some(&mut tick),
             )
             .context("Monte Carlo failed")?;
             pb.finish_and_clear();
-            let parts: Vec<String> = model
-                .components
-                .iter()
-                .map(|c| format!("sd {} m, range {} m", c.sd, c.range))
-                .collect();
+            let parts: Vec<String> = if let Some(p) = &rmse_raster {
+                let total = model.total_sd();
+                let shape: Vec<String> = model
+                    .components
+                    .iter()
+                    .map(|c| {
+                        format!(
+                            "{:.0} % range {} m",
+                            100.0 * (c.sd / total).powi(2),
+                            c.range
+                        )
+                    })
+                    .collect();
+                vec![format!(
+                    "sd per cell from {}, correlation {}",
+                    p.display(),
+                    shape.join(" + ")
+                )]
+            } else {
+                model
+                    .components
+                    .iter()
+                    .map(|c| format!("sd {} m, range {} m", c.sd, c.range))
+                    .collect()
+            };
             println!(
                 "{} over {realizations} realizations (seed {seed}); error: {}",
                 derivative.name(),
@@ -163,8 +189,14 @@ fn parse_derivative(name: &str, threshold: f64) -> Result<Derivative> {
     })
 }
 
-/// The error model from `--rmse/--range` and repeatable `--error sd=..,range=..`.
-fn error_model(rmse: Option<f64>, range: f64, extra: &[String]) -> Result<ErrorModel> {
+/// The error model from `--rmse/--range` and repeatable `--error sd=..,range=..`;
+/// with an sd raster, only the correlation structure.
+fn error_model(
+    rmse: Option<f64>,
+    range: f64,
+    extra: &[String],
+    has_sd_map: bool,
+) -> Result<ErrorModel> {
     let mut components = vec![];
     if let Some(sd) = rmse {
         components.push(ErrorComponent { sd, range });
@@ -189,6 +221,10 @@ fn error_model(rmse: Option<f64>, range: f64, extra: &[String]) -> Result<ErrorM
             sd: sd.with_context(|| format!("--error '{spec}': missing sd=<m>"))?,
             range: rg,
         });
+    }
+    if components.is_empty() && has_sd_map {
+        // Magnitude from the raster; one component gives the correlation.
+        components.push(ErrorComponent { sd: 1.0, range });
     }
     if components.is_empty() {
         bail!("give the DEM error with --rmse <m> [--range <m>] and/or --error sd=<m>,range=<m>");

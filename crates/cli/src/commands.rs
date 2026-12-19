@@ -583,6 +583,13 @@ pub enum UncertaintyCommands {
         /// short- and a long-range component from a variogram fit
         #[arg(long)]
         error: Vec<String>,
+        /// Raster of the error standard deviation per cell, metres
+        /// (heteroscedastic error: larger on steep slopes, under canopy…).
+        /// With it, --rmse/--error only set the correlation structure
+        /// (ranges and relative weights) and may be omitted (one component
+        /// of range --range). Resampled onto the DEM grid if needed
+        #[arg(long)]
+        rmse_raster: Option<PathBuf>,
         /// Number of realizations
         #[arg(short = 'n', long, default_value_t = 100)]
         realizations: usize,
