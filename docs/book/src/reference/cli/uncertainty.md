@@ -1,0 +1,77 @@
+# `surtgis uncertainty`
+
+_Uncertainty of DEM derivatives: Monte Carlo over correlated error fields, or the spread over several DEMs (EXPERIMENTAL)_
+
+## Overview
+
+```text
+Uncertainty of DEM derivatives: Monte Carlo over correlated error fields, or the spread over several DEMs (EXPERIMENTAL)
+
+Usage: surtgis uncertainty [OPTIONS] <COMMAND>
+
+Commands:
+  monte-carlo  Monte Carlo: add N spatially correlated Gaussian error fields to the DEM, recompute the derivative each time and summarise per cell. Needs a projected DEM with square cells
+  ensemble     Ensemble: the derivative on several DEMs of the same area (Copernicus, FABDEM, ALOS…), summarised per cell. Every DEM is resampled (bilinear) onto the grid of the first one
+  help         Print this message or the help of the given subcommand(s)
+
+Options:
+  -v, --verbose                      Verbose output
+      --compress                     Compress output GeoTIFFs (deflate)
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
+      --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
+      --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
+  -h, --help                         Print help
+```
+
+## `uncertainty monte-carlo` {#monte-carlo}
+
+```text
+Monte Carlo: add N spatially correlated Gaussian error fields to the DEM, recompute the derivative each time and summarise per cell. Needs a projected DEM with square cells
+
+Usage: surtgis uncertainty monte-carlo [OPTIONS] --outdir <OUTDIR> <INPUT>
+
+Arguments:
+  <INPUT>  Input DEM
+
+Options:
+  -o, --outdir <OUTDIR>              Output directory
+  -v, --verbose                      Verbose output
+      --compress                     Compress output GeoTIFFs (deflate)
+  -d, --derivative <DERIVATIVE>      Derivative to evaluate [default: slope]
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --threshold <THRESHOLD>        Accumulation threshold in cells for streams and hand [default: 1000]
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
+      --rmse <RMSE>                  DEM error standard deviation (vertical RMSE), metres
+      --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
+      --range <RANGE>                Practical correlation range of that error, map units (0 = uncorrelated; correlation 0.05 at this distance, Gaussian model) [default: 0]
+      --error <ERROR>                Extra error component `sd=<m>,range=<m>` (repeatable), e.g. a short- and a long-range component from a variogram fit
+      --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
+  -n, --realizations <REALIZATIONS>  Number of realizations [default: 100]
+      --seed <SEED>                  Random seed (same seed, same result, any thread count) [default: 0]
+  -h, --help                         Print help
+```
+
+## `uncertainty ensemble` {#ensemble}
+
+```text
+Ensemble: the derivative on several DEMs of the same area (Copernicus, FABDEM, ALOS…), summarised per cell. Every DEM is resampled (bilinear) onto the grid of the first one
+
+Usage: surtgis uncertainty ensemble [OPTIONS] --outdir <OUTDIR> <INPUTS> <INPUTS>...
+
+Arguments:
+  <INPUTS> <INPUTS>...  Input DEMs (at least two); the first sets the grid
+
+Options:
+  -o, --outdir <OUTDIR>              Output directory
+  -v, --verbose                      Verbose output
+      --compress                     Compress output GeoTIFFs (deflate)
+  -d, --derivative <DERIVATIVE>      Derivative to evaluate [default: slope]
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --threshold <THRESHOLD>        Accumulation threshold in cells for streams and hand [default: 1000]
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
+      --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
+      --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
+  -h, --help                         Print help
+```
+
