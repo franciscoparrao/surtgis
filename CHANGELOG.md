@@ -8,6 +8,34 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Added
+
+- `surtgis uncertainty monte-carlo` (EXPERIMENTAL): uncertainty of a DEM
+  derivative by simulation. Each of N realizations adds a spatially
+  correlated Gaussian error field to the DEM (`--rmse`/`--range`, or
+  several `--error sd=<m>,range=<m>` components, e.g. short- and
+  long-range from a variogram fit) and recomputes the derivative; per
+  cell the result is mean, standard deviation, min, max and count, and
+  for `streams` the probability that the cell is a channel. Derivatives:
+  elevation, slope, aspect (circular statistics), general/profile/plan
+  curvature, flow accumulation (log10), streams, TWI, HAND. Realizations
+  are folded into per-cell accumulators (Welford), so memory does not grow
+  with N, and a seed gives bit-identical results for any thread count.
+  The correlated field is white noise convolved with a Gaussian kernel
+  (Gaussian covariance, `range` is the practical range as in gstat).
+- `surtgis uncertainty ensemble` (EXPERIMENTAL): the same summary over
+  several DEMs of one area (Copernicus, FABDEM, ALOS, NASADEM…), each
+  resampled bilinearly onto the grid of the first, reprojecting if needed.
+- Library: `surtgis_algorithms::dem_uncertainty` (feature `unstable`):
+  `monte_carlo`, `dem_ensemble`, `error_field`, `derive`, `Accumulator`.
+
+### Fixed
+
+- `surtgis terrain uncertainty` was described as "Monte Carlo" and took
+  `--n-simulations`, but it is the analytic first-order propagation of
+  Florinsky (2025) and never simulated. The help now says so and the flag
+  is hidden (still accepted, still ignored).
+
 ## [1.11.2] - 2026-12-17
 
 ### Changed

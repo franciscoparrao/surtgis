@@ -34,6 +34,7 @@ pub mod statistics;
 pub mod temporal;
 pub mod terrain;
 pub mod texture;
+pub mod uncertainty;
 pub mod vector;
 pub mod zarr_writer;
 

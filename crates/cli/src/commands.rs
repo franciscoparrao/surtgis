@@ -420,6 +420,12 @@ pub enum Commands {
         #[command(subcommand)]
         algorithm: TextureCommands,
     },
+    /// Uncertainty of DEM derivatives: Monte Carlo over correlated error
+    /// fields, or the spread over several DEMs (EXPERIMENTAL)
+    Uncertainty {
+        #[command(subcommand)]
+        command: UncertaintyCommands,
+    },
     /// Foundation-model embeddings (AlphaEarth, TESSERA, your own encoder)
     /// as rasters: similarity maps, PCA false colour, norms
     Embeddings {
@@ -536,6 +542,70 @@ pub enum Commands {
     Completions {
         /// Target shell
         shell: clap_complete::Shell,
+    },
+}
+
+// ─── Uncertainty subcommands ────────────────────────────────────────────
+
+/// Subcommands of `surtgis uncertainty`. Each writes
+/// `<derivative>_{mean,sd,min,max,count}.tif` to `--outdir`
+/// (`streams_probability.tif` instead of the mean for streams; no min/max
+/// for aspect, which is summarised on the circle).
+///
+/// Derivatives: elevation, slope (degrees), aspect (degrees),
+/// curvature-general, curvature-profile, curvature-plan, flow-acc
+/// (log10 of D8 cells), streams, twi, hand.
+#[derive(Subcommand)]
+pub enum UncertaintyCommands {
+    /// Monte Carlo: add N spatially correlated Gaussian error fields to the
+    /// DEM, recompute the derivative each time and summarise per cell.
+    /// Needs a projected DEM with square cells
+    MonteCarlo {
+        /// Input DEM
+        input: PathBuf,
+        /// Output directory
+        #[arg(short, long)]
+        outdir: PathBuf,
+        /// Derivative to evaluate
+        #[arg(short, long, default_value = "slope")]
+        derivative: String,
+        /// Accumulation threshold in cells for streams and hand
+        #[arg(long, default_value_t = 1000.0)]
+        threshold: f64,
+        /// DEM error standard deviation (vertical RMSE), metres
+        #[arg(long)]
+        rmse: Option<f64>,
+        /// Practical correlation range of that error, map units (0 =
+        /// uncorrelated; correlation 0.05 at this distance, Gaussian model)
+        #[arg(long, default_value_t = 0.0)]
+        range: f64,
+        /// Extra error component `sd=<m>,range=<m>` (repeatable), e.g. a
+        /// short- and a long-range component from a variogram fit
+        #[arg(long)]
+        error: Vec<String>,
+        /// Number of realizations
+        #[arg(short = 'n', long, default_value_t = 100)]
+        realizations: usize,
+        /// Random seed (same seed, same result, any thread count)
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+    },
+    /// Ensemble: the derivative on several DEMs of the same area
+    /// (Copernicus, FABDEM, ALOS…), summarised per cell. Every DEM is
+    /// resampled (bilinear) onto the grid of the first one
+    Ensemble {
+        /// Input DEMs (at least two); the first sets the grid
+        #[arg(required = true, num_args = 2..)]
+        inputs: Vec<PathBuf>,
+        /// Output directory
+        #[arg(short, long)]
+        outdir: PathBuf,
+        /// Derivative to evaluate
+        #[arg(short, long, default_value = "slope")]
+        derivative: String,
+        /// Accumulation threshold in cells for streams and hand
+        #[arg(long, default_value_t = 1000.0)]
+        threshold: f64,
     },
 }
 
@@ -1128,17 +1198,20 @@ pub enum TerrainCommands {
     },
     /// Log transform (ln(x+1))
     LogTransform { input: PathBuf, output: PathBuf },
-    /// DEM uncertainty analysis (Monte Carlo)
+    /// First-order (analytic) RMSE of slope and aspect from the DEM RMSE
+    /// (Florinsky 2025, Ch. 5), uncorrelated error. For Monte Carlo with
+    /// correlated error or a DEM ensemble use `surtgis uncertainty`
     Uncertainty {
         input: PathBuf,
-        /// Output directory (mean, std, etc.)
+        /// Output directory (slope_rmse.tif, aspect_rmse.tif)
         #[arg(short, long)]
         outdir: PathBuf,
-        /// Error standard deviation (meters)
+        /// DEM error standard deviation (meters)
         #[arg(long, default_value = "1.0")]
         error_std: f64,
-        /// Number of simulations
-        #[arg(long, default_value = "100")]
+        /// Ignored: the method is analytic, there are no simulations
+        /// (kept for compatibility; see `surtgis uncertainty monte-carlo`)
+        #[arg(long, default_value = "100", hide = true)]
         n_simulations: usize,
     },
     /// PDERL viewshed (reference plane algorithm)

@@ -31,6 +31,7 @@ CLI-surface change.
 - [`surtgis temporal`](./temporal.md) — Temporal analysis: trend, anomaly, phenology, statistics
 - [`surtgis classification`](./classification.md) — Classification: unsupervised/supervised raster classification (k-means, PCA, etc.)
 - [`surtgis texture`](./texture.md) — Texture analysis: edge detection and GLCM texture measures
+- [`surtgis uncertainty`](./uncertainty.md) — Uncertainty of DEM derivatives: Monte Carlo over correlated error fields, or the spread over several DEMs (EXPERIMENTAL)
 - [`surtgis embeddings`](./embeddings.md) — Foundation-model embeddings (AlphaEarth, TESSERA, your own encoder) as rasters: similarity maps, PCA false colour, norms
 - [`surtgis segmentation`](./segmentation.md) — Image segmentation: SLIC superpixels and Felzenszwalb-Huttenlocher
 - [`surtgis statistics`](./statistics.md) — Statistics: focal, zonal, and spatial autocorrelation

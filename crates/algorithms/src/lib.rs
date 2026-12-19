@@ -41,6 +41,10 @@ pub use geo_types;
 pub use ndarray;
 
 pub mod classification;
+/// Uncertainty of DEM derivatives: Monte Carlo over correlated error
+/// fields and multi-DEM ensembles. **Experimental** (feature `unstable`).
+#[cfg(feature = "unstable")]
+pub mod dem_uncertainty;
 pub mod embeddings;
 pub mod fluvial;
 pub mod hydrology;

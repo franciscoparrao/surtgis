@@ -220,3 +220,5 @@ id,category,algorithm,crate,function,source
 219,Flow,"2D debris-flow solver (Voellmy, entrainment)",flow,step,2026-03+
 220,Statistics,Focal count,algorithms,focal_statistics,pre-2026-03
 221,Statistics,Focal percentile,algorithms,focal_statistics,pre-2026-03
+222,Terrain,Monte Carlo uncertainty of DEM derivatives (correlated error fields),algorithms,monte_carlo,2026-12
+223,Terrain,DEM ensemble uncertainty of derivatives,algorithms,dem_ensemble,2026-12

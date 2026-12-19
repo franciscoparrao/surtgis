@@ -174,6 +174,7 @@ pub use solar_radiation::{
 };
 pub use solar_radiation::{Vec3, cos_incidence_vectorial, solar_vector, surface_normal};
 pub use spherical_std_dev::{SphericalStdDevParams, SphericalStdDevStreaming, spherical_std_dev};
+pub(crate) use spheroidal_grid::looks_like_degrees;
 pub use spheroidal_grid::{
     CellDimensions, SpheroidalParams, cell_dimensions, geographic_cell_sizes, slope_geographic,
     vincenty_distance,
