@@ -8,6 +8,8 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-19
+
 ### Added
 
 - `surtgis uncertainty monte-carlo` (EXPERIMENTAL): uncertainty of a DEM
