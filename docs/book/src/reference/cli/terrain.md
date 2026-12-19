@@ -50,7 +50,7 @@ Commands:
   sti                           Sediment Transport Index (STI)
   twi                           Topographic Wetness Index (TWI = ln(A / tan(slope)))
   log-transform                 Log transform (ln(x+1))
-  uncertainty                   DEM uncertainty analysis (Monte Carlo)
+  uncertainty                   First-order (analytic) RMSE of slope and aspect from the DEM RMSE (Florinsky 2025, Ch. 5), uncorrelated error. For Monte Carlo with correlated error or a DEM ensemble use `surtgis uncertainty`
   viewshed-pderl                PDERL viewshed (reference plane algorithm)
   viewshed-xdraw                XDraw viewshed (approximate, fast)
   viewshed-multiple             Multiple-observer cumulative viewshed
@@ -1051,7 +1051,7 @@ Options:
 ## `terrain uncertainty` {#uncertainty}
 
 ```text
-DEM uncertainty analysis (Monte Carlo)
+First-order (analytic) RMSE of slope and aspect from the DEM RMSE (Florinsky 2025, Ch. 5), uncorrelated error. For Monte Carlo with correlated error or a DEM ensemble use `surtgis uncertainty`
 
 Usage: surtgis terrain uncertainty [OPTIONS] --outdir <OUTDIR> <INPUT>
 
@@ -1059,16 +1059,15 @@ Arguments:
   <INPUT>  
 
 Options:
-  -o, --outdir <OUTDIR>                Output directory (mean, std, etc.)
-  -v, --verbose                        Verbose output
-      --compress                       Compress output GeoTIFFs (deflate)
-      --error-std <ERROR_STD>          Error standard deviation (meters) [default: 1.0]
-      --n-simulations <N_SIMULATIONS>  Number of simulations [default: 100]
-      --streaming                      Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
-      --max-memory <MAX_MEMORY>        Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
-      --output-dtype <OUTPUT_DTYPE>    Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
-      --no-provenance                  Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
-  -h, --help                           Print help
+  -o, --outdir <OUTDIR>              Output directory (slope_rmse.tif, aspect_rmse.tif)
+  -v, --verbose                      Verbose output
+      --compress                     Compress output GeoTIFFs (deflate)
+      --error-std <ERROR_STD>        DEM error standard deviation (meters) [default: 1.0]
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
+      --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
+      --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
+  -h, --help                         Print help
 ```
 
 ## `terrain viewshed-pderl` {#viewshed-pderl}
