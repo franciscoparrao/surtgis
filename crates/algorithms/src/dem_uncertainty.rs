@@ -596,6 +596,12 @@ pub struct ErrorFitParams {
     /// Points used for the variogram (it costs O(n²)); a deterministic
     /// subsample when there are more.
     pub max_variogram_points: usize,
+    /// Second explanatory variable of the error sd, aligned with the DEM
+    /// (e.g. canopy or building height, sub-cell roughness): the sd is
+    /// then `a + b·tan(slope) + c·x`, fitted on slope × `x` classes.
+    pub bin_by: Option<Raster<f64>>,
+    /// Classes of `bin_by` within each slope class.
+    pub by_bins: usize,
 }
 
 impl Default for ErrorFitParams {
@@ -605,6 +611,8 @@ impl Default for ErrorFitParams {
             n_lags: 15,
             max_lag: None,
             max_variogram_points: 4000,
+            bin_by: None,
+            by_bins: 5,
         }
     }
 }
@@ -614,6 +622,8 @@ impl Default for ErrorFitParams {
 pub struct SlopeBin {
     /// Median slope of the class, degrees.
     pub slope_deg: f64,
+    /// Median of the `bin_by` variable in the class (NaN without one).
+    pub by_value: f64,
     /// NMAD of the (bias-corrected) differences in the class, metres.
     pub nmad: f64,
     /// Points in the class.
@@ -634,6 +644,25 @@ pub struct FittedError {
     pub sd_intercept: f64,
     /// `sd = a + b · tan(slope)`: coefficient `b` (metres per unit tan).
     pub sd_slope_coef: f64,
+    /// Coefficient `c` of the `bin_by` variable (metres per unit of it;
+    /// 0 without one).
+    pub sd_by_coef: f64,
+    /// Count-weighted RMS of the class NMADs around the fitted sd, metres
+    /// (how well the sd model explains the dispersion).
+    pub fit_rmse: f64,
+    /// Points dropped because `bin_by` had no value there.
+    pub dropped_no_by: usize,
+    /// Factor applied to the class fit so that `dh / sd` has NMAD 1 over
+    /// all points (`a`, `b`, `c` above already include it).
+    pub scale: f64,
+    /// Calibration by `bin_by` class (equal-count over all points): the
+    /// class median of the variable and the NMAD of `dh / sd` there. A
+    /// well-specified sd model gives values near 1 in every class.
+    /// Empty without `bin_by`.
+    pub calibration_by: Vec<(f64, f64)>,
+    /// The same calibration for a slope-only sd model fitted on the same
+    /// points (`a' + b'·tan(slope)`), to judge what `bin_by` adds.
+    pub calibration_by_slope_only: Vec<(f64, f64)>,
     /// Slope classes behind the fit.
     pub bins: Vec<SlopeBin>,
     /// Per-cell sd raster on the DEM grid (`a + b · tan(slope)`; `a` on
@@ -687,6 +716,77 @@ fn bilinear_at(r: &Raster<f64>, x: f64, y: f64) -> f64 {
     let v = |i: usize, j: usize| d[[i, j]];
     (1.0 - ty) * ((1.0 - tx) * v(r0, c0) + tx * v(r0, c1))
         + ty * ((1.0 - tx) * v(r1, c0) + tx * v(r1, c1))
+}
+
+/// Count-weighted least squares of `y ≈ a + b·t + c·x` over rows
+/// `(w, t, x, y)`, with `b, c ≥ 0` (an error that shrinks with slope or
+/// with canopy height is not physical): terms that come out negative are
+/// dropped and the rest refitted. Without `use_x`, `c = 0`.
+fn fit_sd_model(rows: &[(f64, f64, f64, f64)], use_x: bool) -> (f64, f64, f64) {
+    // Solve the normal equations for the active columns (1, t, x).
+    let solve = |use_t: bool, use_x: bool| -> Option<(f64, f64, f64)> {
+        let cols: Vec<usize> = [Some(0), use_t.then_some(1), use_x.then_some(2)]
+            .into_iter()
+            .flatten()
+            .collect();
+        let k = cols.len();
+        let mut m = vec![vec![0.0f64; k + 1]; k];
+        for &(w, t, x, y) in rows {
+            let f = [1.0, t, x];
+            for (r, &ci) in cols.iter().enumerate() {
+                for (q, &cj) in cols.iter().enumerate() {
+                    m[r][q] += w * f[ci] * f[cj];
+                }
+                m[r][k] += w * f[ci] * y;
+            }
+        }
+        // Gaussian elimination with partial pivoting.
+        for col in 0..k {
+            let piv = (col..k).max_by(|&i, &j| m[i][col].abs().total_cmp(&m[j][col].abs()))?;
+            if m[piv][col].abs() < 1e-12 {
+                return None;
+            }
+            m.swap(col, piv);
+            for r in 0..k {
+                if r != col {
+                    let f = m[r][col] / m[col][col];
+                    for q in col..=k {
+                        m[r][q] -= f * m[col][q];
+                    }
+                }
+            }
+        }
+        let mut beta = [0.0; 3];
+        for (r, &ci) in cols.iter().enumerate() {
+            beta[ci] = m[r][k] / m[r][r];
+        }
+        Some((beta[0], beta[1], beta[2]))
+    };
+    let mean = {
+        let (sw, sy) = rows
+            .iter()
+            .fold((0.0, 0.0), |a, r| (a.0 + r.0, a.1 + r.0 * r.3));
+        if sw > 0.0 { sy / sw } else { 0.0 }
+    };
+    let (mut use_t, mut use_x) = (true, use_x);
+    loop {
+        match solve(use_t, use_x) {
+            Some((a, b, c)) => {
+                if use_t && b < 0.0 && (!use_x || b <= c) {
+                    use_t = false;
+                } else if use_x && c < 0.0 {
+                    use_x = false;
+                } else if use_t && b < 0.0 {
+                    use_t = false;
+                } else {
+                    return (a, b.max(0.0), c.max(0.0));
+                }
+            }
+            None if use_x => use_x = false,
+            None if use_t => use_t = false,
+            None => return (mean, 0.0, 0.0),
+        }
+    }
 }
 
 /// Fit `γ(h) = c₀ + c·(1 − exp(−3h²/a²))` to an empirical variogram by
@@ -796,8 +896,20 @@ pub fn fit_error_model(
     sp.units = SlopeUnits::Degrees;
     let slope_r = slope(&dem, sp)?;
 
-    // dh and slope at every usable point.
-    let mut pts: Vec<(f64, f64, f64, f64)> = Vec::with_capacity(reference.len()); // x, y, dh, slope°
+    let by = match &params.bin_by {
+        Some(r) => {
+            surtgis_core::raster::check_aligned(&[&dem, r]).map_err(|e| {
+                Error::Algorithm(format!("bin_by raster is not on the DEM grid: {e}"))
+            })?;
+            Some(derive(r, &Derivative::Elevation)?) // nodata → NaN
+        }
+        None => None,
+    };
+
+    // dh, slope and the covariate at every usable point.
+    // (x, y, dh, slope°, covariate)
+    let mut pts: Vec<(f64, f64, f64, f64, f64)> = Vec::with_capacity(reference.len());
+    let mut dropped_no_by = 0usize;
     for p in reference {
         if !p.value.is_finite() {
             continue;
@@ -805,11 +917,24 @@ pub fn fit_error_model(
         let z = bilinear_at(&dem, p.x, p.y);
         let s = bilinear_at(&slope_r, p.x, p.y);
         if z.is_finite() && s.is_finite() {
-            pts.push((p.x, p.y, z - p.value, s));
+            let c = match &by {
+                Some(r) => bilinear_at(r, p.x, p.y),
+                None => 0.0,
+            };
+            if c.is_finite() {
+                pts.push((p.x, p.y, z - p.value, s, c));
+            } else {
+                dropped_no_by += 1;
+            }
         }
     }
     let n = pts.len();
-    let needed = 10 * params.slope_bins.max(1);
+    let kx = if by.is_some() {
+        params.by_bins.max(1)
+    } else {
+        1
+    };
+    let needed = 10 * params.slope_bins.max(1) * kx;
     if n < needed.max(50) {
         return Err(Error::Algorithm(format!(
             "only {n} control points fall on valid DEM cells; at least {} are needed",
@@ -824,73 +949,148 @@ pub fn fit_error_model(
     let dh: Vec<f64> = pts.iter().map(|p| p.2).collect();
     let nmad_all = nmad(&dh);
 
-    // 1. NMAD by equal-count slope classes, then a + b·tan(slope).
+    // 1. NMAD in equal-count slope classes (and, with a covariate,
+    //    equal-count covariate classes within each), then
+    //    sd = a + b·tan(slope) [+ c·x] by count-weighted least squares.
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&i, &j| pts[i].3.total_cmp(&pts[j].3));
     let k = params.slope_bins.max(1);
-    let mut bins = Vec::with_capacity(k);
+    let mut bins = Vec::with_capacity(k * kx);
     for b in 0..k {
-        let idx = &order[b * n / k..(b + 1) * n / k];
-        if idx.is_empty() {
-            continue;
+        let mut idx = order[b * n / k..(b + 1) * n / k].to_vec();
+        idx.sort_by(|&i, &j| pts[i].4.total_cmp(&pts[j].4));
+        let m = idx.len();
+        for c in 0..kx {
+            let cell = &idx[c * m / kx..(c + 1) * m / kx];
+            if cell.len() < 5 {
+                continue;
+            }
+            let d: Vec<f64> = cell.iter().map(|&i| pts[i].2).collect();
+            let sl: Vec<f64> = cell.iter().map(|&i| pts[i].3).collect();
+            let cv: Vec<f64> = cell.iter().map(|&i| pts[i].4).collect();
+            bins.push(SlopeBin {
+                slope_deg: median(&sl),
+                by_value: if by.is_some() { median(&cv) } else { f64::NAN },
+                nmad: nmad(&d),
+                count: cell.len(),
+            });
         }
-        let d: Vec<f64> = idx.iter().map(|&i| pts[i].2).collect();
-        let s: Vec<f64> = idx.iter().map(|&i| pts[i].3).collect();
-        bins.push(SlopeBin {
-            slope_deg: median(&s),
-            nmad: nmad(&d),
-            count: idx.len(),
-        });
     }
-    let (sw, sx, sy, sxx, sxy) = bins.iter().fold((0.0, 0.0, 0.0, 0.0, 0.0), |a, b| {
-        let w = b.count as f64;
-        let x = b.slope_deg.to_radians().tan();
-        (
-            a.0 + w,
-            a.1 + w * x,
-            a.2 + w * b.nmad,
-            a.3 + w * x * x,
-            a.4 + w * x * b.nmad,
-        )
-    });
-    let den = sw * sxx - sx * sx;
-    let (mut a, mut b) = if den.abs() > 1e-12 {
-        let b = (sw * sxy - sx * sy) / den;
-        ((sy - b * sx) / sw, b)
-    } else {
-        (sy / sw, 0.0)
-    };
-    if b < 0.0 {
-        // Error that falls with slope is not physical: keep it uniform.
-        b = 0.0;
-        a = sy / sw;
-    }
-    // A non-positive intercept would zero the error on flat ground.
+    let rows: Vec<(f64, f64, f64, f64)> = bins
+        .iter()
+        .map(|b| {
+            let x = if b.by_value.is_finite() {
+                b.by_value
+            } else {
+                0.0
+            };
+            (b.count as f64, b.slope_deg.to_radians().tan(), x, b.nmad)
+        })
+        .collect();
+    let (mut a, mut b, mut c) = fit_sd_model(&rows, by.is_some());
+    // A non-positive intercept would zero the error on flat bare ground.
     let floor = 0.1 * nmad_all.max(1e-6);
     if a < floor {
         a = floor;
     }
-    let mut sd_map = slope_r.clone();
-    ndarray::Zip::from(sd_map.data_mut())
-        .and(dem.data())
-        .for_each(|v, &z| {
-            *v = if !z.is_finite() {
-                f64::NAN
-            } else if v.is_finite() {
-                a + b * v.to_radians().tan()
-            } else {
-                a
-            };
+    let fit_rmse = {
+        let (sw, se) = rows.iter().fold((0.0, 0.0), |acc, &(w, t, x, y)| {
+            let e = y - (a + b * t + c * x);
+            (acc.0 + w, acc.1 + w * e * e)
         });
+        (se / sw).sqrt()
+    };
+    // Class NMADs are smaller than the NMAD of the mixture they come from,
+    // so the fitted sd alone would understate the total dispersion that
+    // Monte Carlo simulates. Rescale it so that dh / sd has NMAD 1 over
+    // all points.
+    let scale_to_unit = |a: f64, b: f64, c: f64| {
+        let z: Vec<f64> = pts
+            .iter()
+            .map(|p| p.2 / (a + b * p.3.to_radians().tan() + c * p.4))
+            .collect();
+        let s = nmad(&z);
+        if s.is_finite() && s > 0.0 { s } else { 1.0 }
+    };
+    let scale = scale_to_unit(a, b, c);
+    (a, b, c) = (a * scale, b * scale, c * scale);
+    let sd_at = |s_deg: f64, x: f64| a + b * s_deg.to_radians().tan() + c * x;
+    // Cells without a covariate value use its median at the points.
+    let x_fill = if by.is_some() {
+        median(&pts.iter().map(|p| p.4).collect::<Vec<_>>())
+    } else {
+        0.0
+    };
+    let calibrate = |sd: &dyn Fn(f64, f64) -> f64| -> Vec<(f64, f64)> {
+        let mut idx: Vec<usize> = (0..n).collect();
+        idx.sort_by(|&i, &j| pts[i].4.total_cmp(&pts[j].4));
+        (0..kx)
+            .map(|c| {
+                let cell = &idx[c * n / kx..(c + 1) * n / kx];
+                let cv: Vec<f64> = cell.iter().map(|&i| pts[i].4).collect();
+                let z: Vec<f64> = cell
+                    .iter()
+                    .map(|&i| pts[i].2 / sd(pts[i].3, pts[i].4))
+                    .collect();
+                (median(&cv), nmad(&z))
+            })
+            .collect()
+    };
+    let (calibration_by, calibration_by_slope_only) = if by.is_some() {
+        // Slope-only reference model on the same points (1-D slope classes).
+        let rows1: Vec<(f64, f64, f64, f64)> = (0..k)
+            .filter_map(|b| {
+                let idx = &order[b * n / k..(b + 1) * n / k];
+                (!idx.is_empty()).then(|| {
+                    let d: Vec<f64> = idx.iter().map(|&i| pts[i].2).collect();
+                    let sl: Vec<f64> = idx.iter().map(|&i| pts[i].3).collect();
+                    (
+                        idx.len() as f64,
+                        median(&sl).to_radians().tan(),
+                        0.0,
+                        nmad(&d),
+                    )
+                })
+            })
+            .collect();
+        let (a1, b1, _) = fit_sd_model(&rows1, false);
+        let a1 = a1.max(floor);
+        let s1 = scale_to_unit(a1, b1, 0.0);
+        let (a1, b1) = (a1 * s1, b1 * s1);
+        (
+            calibrate(&|s_deg, x| sd_at(s_deg, x)),
+            calibrate(&|s_deg, _| a1 + b1 * s_deg.to_radians().tan()),
+        )
+    } else {
+        (vec![], vec![])
+    };
+    let mut sd_map = slope_r.clone();
+    {
+        let cov = by.as_ref().map(|r| r.data());
+        let zdata = dem.data();
+        for ((i, j), v) in sd_map.data_mut().indexed_iter_mut() {
+            let z = zdata[[i, j]];
+            if !z.is_finite() {
+                *v = f64::NAN;
+                continue;
+            }
+            let s_deg = if v.is_finite() { *v } else { 0.0 };
+            let x = cov
+                .map(|d| d[[i, j]])
+                .filter(|x| x.is_finite())
+                .unwrap_or(x_fill);
+            *v = sd_at(s_deg, x);
+        }
+    }
     sd_map.set_nodata(Some(f64::NAN));
 
     // 2. Variogram of the standardized differences.
     let mut std_pts: Vec<SamplePoint> = pts
         .iter()
-        .map(|&(x, y, d, s)| SamplePoint {
+        .map(|&(x, y, d, s, cv)| SamplePoint {
             x,
             y,
-            value: d / (a + b * s.to_radians().tan()),
+            value: d / sd_at(s, cv),
         })
         .collect();
     if std_pts.len() > params.max_variogram_points {
@@ -947,6 +1147,12 @@ pub fn fit_error_model(
         nmad: nmad_all,
         sd_intercept: a,
         sd_slope_coef: b,
+        sd_by_coef: c,
+        fit_rmse,
+        dropped_no_by,
+        scale,
+        calibration_by,
+        calibration_by_slope_only,
         bins,
         sd_map,
         correlation: ErrorModel { components },
@@ -1198,6 +1404,109 @@ mod tests {
         );
         assert!((nug - 0.3).abs() < 0.15, "nugget fraction {nug}");
         assert!((range - 600.0).abs() < 200.0, "range {range}");
+    }
+
+    /// A second variable (a "canopy height" from 0 to 20 m) that raises
+    /// the error: sd = 0.5 + 2·tan(slope) + 0.15·h. `bin_by` must recover
+    /// `c` and explain the dispersion better than slope alone.
+    #[test]
+    fn fit_error_model_recovers_a_covariate_term() {
+        use crate::interpolation::SamplePoint;
+        let (rows, cols, cell) = (300, 300, 20.0);
+        let dem = grid(rows, cols, cell, |i, j| {
+            let (x, y) = (j as f64 * cell, i as f64 * cell);
+            800.0 * (x / 1500.0).sin() * (y / 2100.0).cos() + 0.15 * x
+        });
+        // Canopy height unrelated to slope: a different spatial pattern.
+        let canopy = grid(rows, cols, cell, |i, j| {
+            10.0 + 10.0 * ((i as f64 / 23.0).sin() * (j as f64 / 31.0).cos())
+        });
+        let mut sp = SlopeParams::default();
+        sp.units = SlopeUnits::Degrees;
+        let s = slope(&dem, sp).unwrap();
+        let z = error_field(rows, cols, cell, &ErrorModel::single(1.0, 0.0), 7, 0).unwrap();
+        let gt = *dem.transform();
+        let mut refs = vec![];
+        for i in (5..rows - 5).step_by(2) {
+            for j in (5..cols - 5).step_by(2) {
+                let (x, y) = gt.pixel_to_geo(j, i);
+                let sd =
+                    0.5 + 2.0 * s.data()[[i, j]].to_radians().tan() + 0.15 * canopy.data()[[i, j]];
+                refs.push(SamplePoint {
+                    x,
+                    y,
+                    value: dem.data()[[i, j]] - sd * z[[i, j]],
+                });
+            }
+        }
+        let plain = fit_error_model(&dem, &refs, &ErrorFitParams::default()).unwrap();
+        let canopy_copy = canopy.clone();
+        let with = fit_error_model(
+            &dem,
+            &refs,
+            &ErrorFitParams {
+                bin_by: Some(canopy),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // Calibration of the slope-only model in the same canopy classes.
+        let mut v: Vec<(f64, f64)> = refs
+            .iter()
+            .filter_map(|p| {
+                let zz = bilinear_at(&dem, p.x, p.y);
+                let sl = bilinear_at(&s, p.x, p.y);
+                let h = bilinear_at(&canopy_copy, p.x, p.y);
+                (zz.is_finite() && sl.is_finite() && h.is_finite()).then(|| {
+                    let sd = plain.sd_intercept + plain.sd_slope_coef * sl.to_radians().tan();
+                    (h, (zz - p.value - plain.bias) / sd)
+                })
+            })
+            .collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let nv = v.len();
+        let plain_cal: Vec<f64> = (0..5)
+            .map(|c| {
+                let z: Vec<f64> = v[c * nv / 5..(c + 1) * nv / 5]
+                    .iter()
+                    .map(|p| p.1)
+                    .collect();
+                nmad(&z)
+            })
+            .collect();
+        let with_cal: Vec<f64> = with.calibration_by.iter().map(|c| c.1).collect();
+        let spread = |v: &[f64]| {
+            v.iter().cloned().fold(f64::MIN, f64::max) - v.iter().cloned().fold(f64::MAX, f64::min)
+        };
+        let r2 = |v: &[f64]| {
+            v.iter()
+                .map(|x| (x * 100.0).round() / 100.0)
+                .collect::<Vec<_>>()
+        };
+        eprintln!(
+            "planted a 0.5 b 2.0 c 0.15 | fitted a {:.3} b {:.3} c {:.3}; standardized NMAD by canopy class: with {:?}, slope only {:?}",
+            with.sd_intercept,
+            with.sd_slope_coef,
+            with.sd_by_coef,
+            r2(&with_cal),
+            r2(&plain_cal)
+        );
+        assert!(
+            (with.sd_by_coef - 0.15).abs() < 0.04,
+            "c {}",
+            with.sd_by_coef
+        );
+        assert!(
+            (with.sd_slope_coef - 2.0).abs() < 0.5,
+            "b {}",
+            with.sd_slope_coef
+        );
+        assert!(
+            with_cal.iter().all(|v| (v - 1.0).abs() < 0.15),
+            "{with_cal:?}"
+        );
+        assert!(spread(&with_cal) < 0.5 * spread(&plain_cal));
+        assert_eq!(plain.sd_by_coef, 0.0);
     }
 
     #[test]

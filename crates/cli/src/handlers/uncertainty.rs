@@ -99,6 +99,8 @@ pub fn handle(cmd: UncertaintyCommands, compress: bool) -> Result<()> {
             slope_bins,
             max_lag,
             report,
+            bin_by,
+            by_bins,
         } => fit_error(
             &input,
             &output,
@@ -108,6 +110,8 @@ pub fn handle(cmd: UncertaintyCommands, compress: bool) -> Result<()> {
             slope_bins,
             max_lag,
             report.as_deref(),
+            bin_by.as_deref(),
+            by_bins,
             compress,
         )?,
         UncertaintyCommands::Ensemble {
@@ -318,6 +322,8 @@ fn fit_error(
     slope_bins: usize,
     max_lag: Option<f64>,
     report: Option<&Path>,
+    bin_by: Option<&Path>,
+    by_bins: usize,
     compress: bool,
 ) -> Result<()> {
     use surtgis_algorithms::dem_uncertainty::{ErrorFitParams, fit_error_model};
@@ -347,9 +353,15 @@ fn fit_error(
         }
         _ => bail!("give the control data with --points <file> or --reference <dem>"),
     };
+    let bin_by_raster = match bin_by {
+        Some(p) => Some(align_to(&read_dem(&p.to_path_buf())?, &dem, p)?),
+        None => None,
+    };
     let params = ErrorFitParams {
         slope_bins,
         max_lag,
+        bin_by: bin_by_raster,
+        by_bins,
         ..Default::default()
     };
     let pb = spinner(&format!(
@@ -368,16 +380,53 @@ fn fit_error(
         );
     }
     println!("NMAD (bias removed): {:.3} m", f.nmad);
-    println!(
-        "sd = {:.3} + {:.3} · tan(slope)  [m]   (from {} slope classes)",
-        f.sd_intercept,
-        f.sd_slope_coef,
-        f.bins.len()
-    );
-    for b in &f.bins {
+    if let Some(p) = bin_by {
         println!(
-            "    slope {:5.1}°  NMAD {:.3} m  ({} pts)",
-            b.slope_deg, b.nmad, b.count
+            "sd = {:.3} + {:.3} · tan(slope) + {:.4} · x  [m]   x = {}  ({} slope × {} classes)",
+            f.sd_intercept,
+            f.sd_slope_coef,
+            f.sd_by_coef,
+            p.display(),
+            slope_bins,
+            by_bins
+        );
+        println!(
+            "  rescaled ×{:.3} so that dh/sd has NMAD 1 over all points",
+            f.scale
+        );
+        if f.dropped_no_by > 0 {
+            println!(
+                "  {} points dropped: no --bin-by value there",
+                f.dropped_no_by
+            );
+        }
+        println!(
+            "  calibration by class of x (NMAD of dh/sd): look for even values across classes; all \
+             below 1 is normal with heavy tails"
+        );
+        println!(
+            "    {:>10}  {:>11}  {:>10}",
+            "x", "with --bin-by", "slope only"
+        );
+        for ((x, z), (_, z1)) in f.calibration_by.iter().zip(&f.calibration_by_slope_only) {
+            println!("    {x:10.3}  {z:13.2}  {z1:10.2}");
+        }
+    } else {
+        println!(
+            "sd = {:.3} + {:.3} · tan(slope)  [m]   (from {} slope classes)",
+            f.sd_intercept,
+            f.sd_slope_coef,
+            f.bins.len()
+        );
+        for b in &f.bins {
+            println!(
+                "    slope {:5.1}°  NMAD {:.3} m  ({} pts)",
+                b.slope_deg, b.nmad, b.count
+            );
+        }
+        println!(
+            "  rescaled ×{:.3} so that dh/sd has NMAD 1 over all points",
+            f.scale
         );
     }
     let total: f64 = f.correlation.components.iter().map(|c| c.sd * c.sd).sum();
@@ -421,9 +470,17 @@ fn fit_error(
             "n_points": f.n_points,
             "bias_m": f.bias,
             "nmad_m": f.nmad,
-            "sd_model": {"formula": "a + b * tan(slope)", "a_m": f.sd_intercept, "b_m": f.sd_slope_coef},
-            "slope_bins": f.bins.iter().map(|b| serde_json::json!({
-                "slope_deg": b.slope_deg, "nmad_m": b.nmad, "count": b.count})).collect::<Vec<_>>(),
+            "sd_model": {
+                "formula": if bin_by.is_some() { "a + b * tan(slope) + c * x" } else { "a + b * tan(slope)" },
+                "a_m": f.sd_intercept, "b_m": f.sd_slope_coef, "c": f.sd_by_coef,
+                "x": bin_by.map(|p| p.display().to_string()),
+                "fit_rmse_m": f.fit_rmse,
+                "scale": f.scale,
+                "calibration_by_x": f.calibration_by.iter().zip(&f.calibration_by_slope_only).map(|((x, z), (_, z1))| serde_json::json!({"x": x, "nmad_std": z, "nmad_std_slope_only": z1})).collect::<Vec<_>>(),
+            },
+            "bins": f.bins.iter().map(|b| serde_json::json!({
+                "slope_deg": b.slope_deg, "x": if b.by_value.is_finite() { Some(b.by_value) } else { None },
+                "nmad_m": b.nmad, "count": b.count})).collect::<Vec<_>>(),
             "correlation": f.correlation.components.iter().map(|c| serde_json::json!({
                 "relative_sd": c.sd, "range_m": c.range})).collect::<Vec<_>>(),
             "variogram": {

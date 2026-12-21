@@ -8,6 +8,28 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Added
+
+- `surtgis uncertainty fit-error --bin-by <raster>` (EXPERIMENTAL): a
+  second explanatory variable of the DEM error, such as canopy or
+  building height (GEM-15 `dsm − dtm`) or roughness (`dsm_std`). The sd
+  becomes `a + b·tan(slope) + c·x`, fitted by count-weighted least
+  squares on slope × x classes (`--by-bins`, default 5) with `b, c ≥ 0`.
+  It prints the calibration by class of x for both models (with and
+  without x). Copernicus GLO-30 against the USGS 3DEP LiDAR near Boulder,
+  with GEM-15 canopy height: sd = 0.92 + 3.69·tan(slope) + 0.16·h; the
+  Monte Carlo slope sd then calibrates evenly across canopy classes
+  (standardized NMAD 0.89–1.02, against 0.76–1.24 with slope alone; 91 %
+  within ±1.96 against 89 %). Library: `ErrorFitParams::bin_by`.
+
+### Changed
+
+- `fit-error` rescales the fitted sd so that `dh / sd` has NMAD 1 over
+  all control points (factor reported; 1.003 for the slope-only Boulder
+  fit). Class NMADs understate the dispersion of the mixture they come
+  from, so without it a finer model would understate the total error
+  that Monte Carlo simulates (×1.31 with the canopy covariate).
+
 ## [1.14.0] - 2026-12-21
 
 ### Added
