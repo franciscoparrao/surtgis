@@ -45,6 +45,32 @@ surtgis uncertainty monte-carlo dem_utm.tif -o out/ \
 - The DEM must be projected with square cells; reproject first
   (`surtgis reproject --to 32719`).
 
+### Error that changes across the DEM
+
+DEM error is rarely uniform: it grows on steep slopes, under canopy and
+in shadowed or voided areas (Hugonnet et al. 2022). Give its standard
+deviation per cell as a raster with `--rmse-raster`; `--range` (or the
+`--error` components) then only sets how the error is correlated, not
+its size:
+
+```bash
+# sd = 1 m on flat ground, + 4 m per unit of tan(slope)
+surtgis terrain slope dem_utm.tif slope_pct.tif --units percent
+surtgis imagery calc --expression "1 + 0.04 * S" --band S=slope_pct.tif sd.tif
+surtgis uncertainty monte-carlo dem_utm.tif -o out/ -d hand \
+  --rmse-raster sd.tif --range 150 -n 100
+```
+
+The raster is resampled onto the DEM grid if needed; NaN cells get no
+value. A good sd raster comes from the differences between the DEM and
+reference points (GNSS, LiDAR) binned by slope or land cover.
+
+It changes where the uncertainty lands. On Copernicus GLO-30 over Macul,
+with the sd map above against a uniform error of the same RMS (2.83 m),
+both with a 150 m range and 100 realizations, the median slope sd is
+1.01° instead of 1.99° on gentle ground (slope < 15 %) and 2.06° instead
+of 1.52° on steep ground (> 60 %).
+
 The correlation range matters as much as the RMSE. On a 10 m synthetic
 DEM with a 2 m RMSE, the median slope standard deviation is 2.55° with
 uncorrelated error and 0.48° with a 300 m range: smooth error tilts the
@@ -52,6 +78,46 @@ terrain much less than cell-to-cell noise. With uncorrelated error the
 Monte Carlo agrees with the first-order formula of `surtgis terrain
 uncertainty` (Florinsky 2025): per-cell correlation 0.97, medians within
 4 % (Horn's and Evans-Young's stencils differ by 6 % in theory).
+
+### Fit the error model from control data
+
+`fit-error` estimates the inputs above from your DEM and reference data:
+GNSS points with their elevation, or a better DEM such as LiDAR.
+
+```bash
+# GNSS points (attribute "z", same CRS as the DEM)
+surtgis uncertainty fit-error dem_utm.tif --points gnss.gpkg --z-field z -o sd.tif
+
+# A LiDAR DTM (resampled onto the DEM grid)
+surtgis uncertainty fit-error dem_utm.tif --reference lidar.tif -o sd.tif --report model.json
+```
+
+It reports the bias (median DEM − reference), fits the robust dispersion
+(NMAD) of the differences in slope classes as `sd = a + b·tan(slope)`,
+writes that as the sd raster, fits the variogram of the standardized
+differences with a nugget plus a Gaussian structure, and prints the
+`monte-carlo` flags to use. Monte Carlo simulates zero-mean error: if the
+bias is large, co-register or shift the DEM first.
+
+Copernicus GLO-30 against the USGS 3DEP LiDAR DTM near Boulder,
+Colorado (9,739 cells, 2026-12):
+
+```text
+Bias (median DEM − reference): +1.841 m
+NMAD (bias removed): 1.844 m
+sd = 1.198 + 4.675 · tan(slope)  [m]
+    slope   0.9°  NMAD 1.307 m … slope  30.5°  NMAD 3.719 m
+Standardized error: sill 1.33 = 76 % uncorrelated + 24 % correlated, range 896 m
+```
+
+The bias is that of a surface model (trees and roofs) against bare
+ground plus the difference of vertical datums. A sill above 1 means the
+differences have heavier tails than a Gaussian (vegetation, buildings):
+the sd raster follows the robust NMAD, as xDEM does. With these flags,
+200 realizations predict a median slope sd of 1.36°; the slope error
+measured against the LiDAR has an NMAD of 1.44°, and the error divided
+by the predicted sd has an NMAD of 0.99 (89 % within ±1.96, against 95 %
+for a Gaussian: the same heavy tails).
 
 ## Ensemble
 

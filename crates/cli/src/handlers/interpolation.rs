@@ -398,7 +398,7 @@ pub fn handle(action: InterpolationCommands, compress: bool) -> Result<()> {
     Ok(())
 }
 
-fn load_samples(path: &Path, attribute: &str) -> Result<Vec<SamplePoint>> {
+pub(crate) fn load_samples(path: &Path, attribute: &str) -> Result<Vec<SamplePoint>> {
     let fc = read_vector(path).context("Failed to read vector file")?;
 
     let mut samples = Vec::new();

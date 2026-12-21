@@ -25,12 +25,17 @@ pub fn handle(cmd: UncertaintyCommands, compress: bool) -> Result<()> {
             rmse,
             range,
             error,
+            rmse_raster,
             realizations,
             seed,
         } => {
             let derivative = parse_derivative(&derivative, threshold)?;
-            let model = error_model(rmse, range, &error)?;
+            let model = error_model(rmse, range, &error, rmse_raster.is_some())?;
             let dem = read_dem(&input)?;
+            let sd_map = match &rmse_raster {
+                Some(p) => Some(align_to(&read_dem(p)?, &dem, p)?),
+                None => None,
+            };
             let start = Instant::now();
             let pb = indicatif::ProgressBar::new(realizations as u64);
             pb.set_style(
@@ -46,16 +51,37 @@ pub fn handle(cmd: UncertaintyCommands, compress: bool) -> Result<()> {
                     error: model.clone(),
                     realizations,
                     seed,
+                    sd_map,
                 },
                 Some(&mut tick),
             )
             .context("Monte Carlo failed")?;
             pb.finish_and_clear();
-            let parts: Vec<String> = model
-                .components
-                .iter()
-                .map(|c| format!("sd {} m, range {} m", c.sd, c.range))
-                .collect();
+            let parts: Vec<String> = if let Some(p) = &rmse_raster {
+                let total = model.total_sd();
+                let shape: Vec<String> = model
+                    .components
+                    .iter()
+                    .map(|c| {
+                        format!(
+                            "{:.0} % range {} m",
+                            100.0 * (c.sd / total).powi(2),
+                            c.range
+                        )
+                    })
+                    .collect();
+                vec![format!(
+                    "sd per cell from {}, correlation {}",
+                    p.display(),
+                    shape.join(" + ")
+                )]
+            } else {
+                model
+                    .components
+                    .iter()
+                    .map(|c| format!("sd {} m, range {} m", c.sd, c.range))
+                    .collect()
+            };
             println!(
                 "{} over {realizations} realizations (seed {seed}); error: {}",
                 derivative.name(),
@@ -64,6 +90,26 @@ pub fn handle(cmd: UncertaintyCommands, compress: bool) -> Result<()> {
             write_stats(&stats, &outdir, &derivative, compress)?;
             done("Monte Carlo uncertainty", &outdir, start.elapsed());
         }
+        UncertaintyCommands::FitError {
+            input,
+            output,
+            points,
+            z_field,
+            reference,
+            slope_bins,
+            max_lag,
+            report,
+        } => fit_error(
+            &input,
+            &output,
+            points.as_deref(),
+            &z_field,
+            reference.as_deref(),
+            slope_bins,
+            max_lag,
+            report.as_deref(),
+            compress,
+        )?,
         UncertaintyCommands::Ensemble {
             inputs,
             outdir,
@@ -163,8 +209,14 @@ fn parse_derivative(name: &str, threshold: f64) -> Result<Derivative> {
     })
 }
 
-/// The error model from `--rmse/--range` and repeatable `--error sd=..,range=..`.
-fn error_model(rmse: Option<f64>, range: f64, extra: &[String]) -> Result<ErrorModel> {
+/// The error model from `--rmse/--range` and repeatable `--error sd=..,range=..`;
+/// with an sd raster, only the correlation structure.
+fn error_model(
+    rmse: Option<f64>,
+    range: f64,
+    extra: &[String],
+    has_sd_map: bool,
+) -> Result<ErrorModel> {
     let mut components = vec![];
     if let Some(sd) = rmse {
         components.push(ErrorComponent { sd, range });
@@ -189,6 +241,10 @@ fn error_model(rmse: Option<f64>, range: f64, extra: &[String]) -> Result<ErrorM
             sd: sd.with_context(|| format!("--error '{spec}': missing sd=<m>"))?,
             range: rg,
         });
+    }
+    if components.is_empty() && has_sd_map {
+        // Magnitude from the raster; one component gives the correlation.
+        components.push(ErrorComponent { sd: 1.0, range });
     }
     if components.is_empty() {
         bail!("give the DEM error with --rmse <m> [--range <m>] and/or --error sd=<m>,range=<m>");
@@ -220,5 +276,145 @@ fn write_stats(
         write_result(r, &path, compress)?;
         println!("  {}", path.display());
     }
+    Ok(())
+}
+
+/// Most reference-DEM cells turned into control points (a regular
+/// lattice); more adds little to the fit and costs time.
+const MAX_REFERENCE_POINTS: usize = 40_000;
+
+#[allow(clippy::too_many_arguments)]
+fn fit_error(
+    input: &Path,
+    output: &Path,
+    points: Option<&Path>,
+    z_field: &str,
+    reference: Option<&Path>,
+    slope_bins: usize,
+    max_lag: Option<f64>,
+    report: Option<&Path>,
+    compress: bool,
+) -> Result<()> {
+    use surtgis_algorithms::dem_uncertainty::{ErrorFitParams, fit_error_model};
+    use surtgis_algorithms::interpolation::SamplePoint;
+    let start = Instant::now();
+    let dem = read_dem(&input.to_path_buf())?;
+    let samples: Vec<SamplePoint> = match (points, reference) {
+        (Some(p), None) => crate::handlers::interpolation::load_samples(p, z_field)?,
+        (None, Some(r)) => {
+            let refr = align_to(&read_dem(&r.to_path_buf())?, &dem, r)?;
+            let (rows, cols) = refr.shape();
+            let valid = refr.data().iter().filter(|v| v.is_finite()).count();
+            let stride =
+                ((valid as f64 / MAX_REFERENCE_POINTS as f64).sqrt().ceil() as usize).max(1);
+            let gt = *refr.transform();
+            let mut v = vec![];
+            for i in (0..rows).step_by(stride) {
+                for j in (0..cols).step_by(stride) {
+                    let z = refr.data()[[i, j]];
+                    if z.is_finite() {
+                        let (x, y) = gt.pixel_to_geo(j, i);
+                        v.push(SamplePoint { x, y, value: z });
+                    }
+                }
+            }
+            v
+        }
+        _ => bail!("give the control data with --points <file> or --reference <dem>"),
+    };
+    let params = ErrorFitParams {
+        slope_bins,
+        max_lag,
+        ..Default::default()
+    };
+    let pb = spinner(&format!(
+        "Fitting the error model on {} points...",
+        samples.len()
+    ));
+    let f = fit_error_model(&dem, &samples, &params).context("Error-model fit failed")?;
+    pb.finish_and_clear();
+
+    println!("Control points on valid DEM cells: {}", f.n_points);
+    println!("Bias (median DEM − reference): {:+.3} m", f.bias);
+    if f.bias.abs() > 0.5 * f.nmad {
+        println!(
+            "  note: the bias is large next to the dispersion; co-register or shift the DEM \
+             first, Monte Carlo simulates zero-mean error"
+        );
+    }
+    println!("NMAD (bias removed): {:.3} m", f.nmad);
+    println!(
+        "sd = {:.3} + {:.3} · tan(slope)  [m]   (from {} slope classes)",
+        f.sd_intercept,
+        f.sd_slope_coef,
+        f.bins.len()
+    );
+    for b in &f.bins {
+        println!(
+            "    slope {:5.1}°  NMAD {:.3} m  ({} pts)",
+            b.slope_deg, b.nmad, b.count
+        );
+    }
+    let total: f64 = f.correlation.components.iter().map(|c| c.sd * c.sd).sum();
+    let parts: Vec<String> = f
+        .correlation
+        .components
+        .iter()
+        .map(|c| {
+            if c.range == 0.0 {
+                format!("{:.0} % uncorrelated", 100.0 * c.sd * c.sd / total)
+            } else {
+                format!(
+                    "{:.0} % correlated, range {:.0} m",
+                    100.0 * c.sd * c.sd / total,
+                    c.range
+                )
+            }
+        })
+        .collect();
+    println!(
+        "Standardized error: sill {:.2} = {}",
+        f.variogram_fit.sill,
+        parts.join(" + ")
+    );
+    write_result(&f.sd_map, &output.to_path_buf(), compress)?;
+    let flags: Vec<String> = f
+        .correlation
+        .components
+        .iter()
+        .map(|c| format!("--error sd={:.4},range={:.0}", c.sd, c.range))
+        .collect();
+    println!(
+        "\nUse it with:\n  surtgis uncertainty monte-carlo {} -o <outdir> -d <derivative> \\\n    --rmse-raster {} {}",
+        input.display(),
+        output.display(),
+        flags.join(" ")
+    );
+    if let Some(r) = report {
+        let json = serde_json::json!({
+            "dem": input.display().to_string(),
+            "n_points": f.n_points,
+            "bias_m": f.bias,
+            "nmad_m": f.nmad,
+            "sd_model": {"formula": "a + b * tan(slope)", "a_m": f.sd_intercept, "b_m": f.sd_slope_coef},
+            "slope_bins": f.bins.iter().map(|b| serde_json::json!({
+                "slope_deg": b.slope_deg, "nmad_m": b.nmad, "count": b.count})).collect::<Vec<_>>(),
+            "correlation": f.correlation.components.iter().map(|c| serde_json::json!({
+                "relative_sd": c.sd, "range_m": c.range})).collect::<Vec<_>>(),
+            "variogram": {
+                "model": "nugget + gaussian, gamma(h) = c0 + c (1 - exp(-3 h^2 / a^2))",
+                "nugget": f.variogram_fit.nugget,
+                "partial_sill": f.variogram_fit.partial_sill,
+                "range_m": f.variogram_fit.range,
+                "lags_m": f.variogram.lags,
+                "semivariance": f.variogram.semivariance,
+                "pairs": f.variogram.pair_counts,
+            },
+        });
+        std::fs::write(r, serde_json::to_string_pretty(&json)?)
+            .with_context(|| format!("cannot write {}", r.display()))?;
+        println!("Report: {}", r.display());
+    }
+    done("Error-model fit", output, start.elapsed());
     Ok(())
 }
