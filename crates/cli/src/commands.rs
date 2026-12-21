@@ -597,6 +597,35 @@ pub enum UncertaintyCommands {
         #[arg(long, default_value_t = 0)]
         seed: u64,
     },
+    /// Fit the DEM error model from control data (GNSS points or a
+    /// reference DEM such as LiDAR): bias, sd = a + b·tan(slope) written
+    /// as a raster for --rmse-raster, and the spatial correlation (nugget
+    /// + Gaussian range) for --error. Prints the monte-carlo flags to use
+    FitError {
+        /// DEM to evaluate (projected CRS)
+        input: PathBuf,
+        /// Output sd raster (per-cell error standard deviation, metres)
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Control points (GeoPackage, GeoJSON, Shapefile…) in the DEM's CRS
+        #[arg(long, conflicts_with = "reference")]
+        points: Option<PathBuf>,
+        /// Attribute of --points holding the reference elevation
+        #[arg(long, default_value = "z")]
+        z_field: String,
+        /// Reference DEM (e.g. LiDAR), resampled onto the DEM grid
+        #[arg(long)]
+        reference: Option<PathBuf>,
+        /// Slope classes for the NMAD-versus-slope fit
+        #[arg(long, default_value_t = 10)]
+        slope_bins: usize,
+        /// Largest variogram lag, map units (default: a third of the extent of the points)
+        #[arg(long)]
+        max_lag: Option<f64>,
+        /// Write the fitted model (bins, variogram, fit) as JSON
+        #[arg(long)]
+        report: Option<PathBuf>,
+    },
     /// Ensemble: the derivative on several DEMs of the same area
     /// (Copernicus, FABDEM, ALOS…), summarised per cell. Every DEM is
     /// resampled (bilinear) onto the grid of the first one

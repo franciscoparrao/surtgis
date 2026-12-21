@@ -11,6 +11,7 @@ Usage: surtgis uncertainty [OPTIONS] <COMMAND>
 
 Commands:
   monte-carlo  Monte Carlo: add N spatially correlated Gaussian error fields to the DEM, recompute the derivative each time and summarise per cell. Needs a projected DEM with square cells
+  fit-error    Fit the DEM error model from control data (GNSS points or a reference DEM such as LiDAR): bias, sd = a + b·tan(slope) written as a raster for --rmse-raster, and the spatial correlation (nugget + Gaussian range) for --error. Prints the monte-carlo flags to use
   ensemble     Ensemble: the derivative on several DEMs of the same area (Copernicus, FABDEM, ALOS…), summarised per cell. Every DEM is resampled (bilinear) onto the grid of the first one
   help         Print this message or the help of the given subcommand(s)
 
@@ -50,6 +51,33 @@ Options:
       --rmse-raster <RMSE_RASTER>    Raster of the error standard deviation per cell, metres (heteroscedastic error: larger on steep slopes, under canopy…). With it, --rmse/--error only set the correlation structure (ranges and relative weights) and may be omitted (one component of range --range). Resampled onto the DEM grid if needed
   -n, --realizations <REALIZATIONS>  Number of realizations [default: 100]
       --seed <SEED>                  Random seed (same seed, same result, any thread count) [default: 0]
+  -h, --help                         Print help
+```
+
+## `uncertainty fit-error` {#fit-error}
+
+```text
+Fit the DEM error model from control data (GNSS points or a reference DEM such as LiDAR): bias, sd = a + b·tan(slope) written as a raster for --rmse-raster, and the spatial correlation (nugget + Gaussian range) for --error. Prints the monte-carlo flags to use
+
+Usage: surtgis uncertainty fit-error [OPTIONS] --output <OUTPUT> <INPUT>
+
+Arguments:
+  <INPUT>  DEM to evaluate (projected CRS)
+
+Options:
+  -o, --output <OUTPUT>              Output sd raster (per-cell error standard deviation, metres)
+  -v, --verbose                      Verbose output
+      --compress                     Compress output GeoTIFFs (deflate)
+      --points <POINTS>              Control points (GeoPackage, GeoJSON, Shapefile…) in the DEM's CRS
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --z-field <Z_FIELD>            Attribute of --points holding the reference elevation [default: z]
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
+      --reference <REFERENCE>        Reference DEM (e.g. LiDAR), resampled onto the DEM grid
+      --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
+      --slope-bins <SLOPE_BINS>      Slope classes for the NMAD-versus-slope fit [default: 10]
+      --max-lag <MAX_LAG>            Largest variogram lag, map units (default: a third of the extent of the points)
+      --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
+      --report <REPORT>              Write the fitted model (bins, variogram, fit) as JSON
   -h, --help                         Print help
 ```
 

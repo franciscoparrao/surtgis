@@ -16,6 +16,20 @@ breaking changes only ship in a major version and are called out under a
   canopy) and the error is `sd(x) · z(x)`, with `z` the correlated field
   of `--range`/`--error` rescaled to unit variance, as in xDEM. Library:
   `MonteCarloParams::sd_map`.
+- `surtgis uncertainty fit-error` (EXPERIMENTAL): the DEM error model
+  from control data, GNSS points (`--points`, `--z-field`) or a reference
+  DEM such as LiDAR (`--reference`). It reports the bias (median DEM −
+  reference), fits the NMAD of the differences in equal-count slope
+  classes as `sd = a + b·tan(slope)` (written as the sd raster for
+  `--rmse-raster`), and fits the variogram of the standardized
+  differences with a nugget plus a Gaussian structure, the covariance of
+  the Monte Carlo generator; it prints the ready-to-use `--error` flags
+  and can write a JSON report. Library: `dem_uncertainty::fit_error_model`.
+  Copernicus GLO-30 against the USGS 3DEP LiDAR DTM near Boulder
+  (Colorado): bias +1.8 m, sd = 1.20 + 4.68·tan(slope), 76 % uncorrelated
+  + 24 % correlated over 900 m; the Monte Carlo slope sd it predicts
+  (median 1.36°) matches the slope error measured against the LiDAR
+  (NMAD 1.44°; standardized NMAD 0.99).
 
 ## [1.12.0] - 2026-12-19
 

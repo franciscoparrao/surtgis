@@ -222,3 +222,4 @@ id,category,algorithm,crate,function,source
 221,Statistics,Focal percentile,algorithms,focal_statistics,pre-2026-03
 222,Terrain,Monte Carlo uncertainty of DEM derivatives (correlated error fields),algorithms,monte_carlo,2026-12
 223,Terrain,DEM ensemble uncertainty of derivatives,algorithms,dem_ensemble,2026-12
+224,Terrain,DEM error model from control data (bias; sd vs slope; variogram),algorithms,fit_error_model,2026-12

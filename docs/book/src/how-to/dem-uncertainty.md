@@ -79,6 +79,46 @@ Monte Carlo agrees with the first-order formula of `surtgis terrain
 uncertainty` (Florinsky 2025): per-cell correlation 0.97, medians within
 4 % (Horn's and Evans-Young's stencils differ by 6 % in theory).
 
+### Fit the error model from control data
+
+`fit-error` estimates the inputs above from your DEM and reference data:
+GNSS points with their elevation, or a better DEM such as LiDAR.
+
+```bash
+# GNSS points (attribute "z", same CRS as the DEM)
+surtgis uncertainty fit-error dem_utm.tif --points gnss.gpkg --z-field z -o sd.tif
+
+# A LiDAR DTM (resampled onto the DEM grid)
+surtgis uncertainty fit-error dem_utm.tif --reference lidar.tif -o sd.tif --report model.json
+```
+
+It reports the bias (median DEM − reference), fits the robust dispersion
+(NMAD) of the differences in slope classes as `sd = a + b·tan(slope)`,
+writes that as the sd raster, fits the variogram of the standardized
+differences with a nugget plus a Gaussian structure, and prints the
+`monte-carlo` flags to use. Monte Carlo simulates zero-mean error: if the
+bias is large, co-register or shift the DEM first.
+
+Copernicus GLO-30 against the USGS 3DEP LiDAR DTM near Boulder,
+Colorado (9,739 cells, 2026-12):
+
+```text
+Bias (median DEM − reference): +1.841 m
+NMAD (bias removed): 1.844 m
+sd = 1.198 + 4.675 · tan(slope)  [m]
+    slope   0.9°  NMAD 1.307 m … slope  30.5°  NMAD 3.719 m
+Standardized error: sill 1.33 = 76 % uncorrelated + 24 % correlated, range 896 m
+```
+
+The bias is that of a surface model (trees and roofs) against bare
+ground plus the difference of vertical datums. A sill above 1 means the
+differences have heavier tails than a Gaussian (vegetation, buildings):
+the sd raster follows the robust NMAD, as xDEM does. With these flags,
+200 realizations predict a median slope sd of 1.36°; the slope error
+measured against the LiDAR has an NMAD of 1.44°, and the error divided
+by the predicted sd has an NMAD of 0.99 (89 % within ±1.96, against 95 %
+for a Gaussian: the same heavy tails).
+
 ## Ensemble
 
 ```bash

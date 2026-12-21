@@ -4,7 +4,7 @@
 
 **High-performance geospatial analysis library and CLI in Rust.**
 
-223 algorithms (a subset also runs in the browser through 58 WebAssembly functions), 209 CLI subcommands, streaming I/O for arbitrarily large DEMs, native CRS reprojection, and an end-to-end satellite composite pipeline — all from a single binary with no external dependencies.
+224 algorithms (a subset also runs in the browser through 58 WebAssembly functions), 209 CLI subcommands, streaming I/O for arbitrarily large DEMs, native CRS reprojection, and an end-to-end satellite composite pipeline — all from a single binary with no external dependencies.
 
 **📖 [User guide](https://franciscoparrao.github.io/surtgis/book/)** · **[API reference (docs.rs)](https://docs.rs/surtgis-core)** · **[Release downloads](https://github.com/franciscoparrao/surtgis/releases/latest)** · **[CHANGELOG](CHANGELOG.md)**
 
@@ -110,7 +110,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
 ## Highlights
 
-- **223 algorithms** — terrain, hydrology, imagery, temporal, fluvial, landscape, classification, statistics, morphology, interpolation, texture, pansharpening, segmentation; each one listed in [`docs/algorithms.csv`](docs/algorithms.csv) and counted by `scripts/count_algorithms.py`
+- **224 algorithms** — terrain, hydrology, imagery, temporal, fluvial, landscape, classification, statistics, morphology, interpolation, texture, pansharpening, segmentation; each one listed in [`docs/algorithms.csv`](docs/algorithms.csv) and counted by `scripts/count_algorithms.py`
 - **90 CLI subcommands** — batch modes (`terrain all`, `hydrology all`), expression-based indices, landscape metrics
 - **Streaming I/O** — 12 terrain algorithms process DEMs of any size with ~200MB RAM
 - **STAC composite** — end-to-end satellite pipeline: search → mosaic → cloud-mask → median composite
@@ -199,7 +199,7 @@ Sobel edge detection, Laplacian filter.
 
 The GUI provides a SAGA-style workspace:
 
-- **Algorithm Tree** — browse 105 of the 223 algorithms by category (terrain, hydrology, imagery, morphology, statistics, interpolation, landscape, classification, texture; temporal, fluvial, pansharpening, segmentation and embeddings are CLI, library and Python only)
+- **Algorithm Tree** — browse 105 of the 224 algorithms by category (terrain, hydrology, imagery, morphology, statistics, interpolation, landscape, classification, texture; temporal, fluvial, pansharpening, segmentation and embeddings are CLI, library and Python only)
 - **Property Panel** — configure parameters with type-appropriate widgets
 - **Map Canvas** — raster visualization with zoom/pan and automatic colormap
 - **Layers Panel** — manage loaded datasets
