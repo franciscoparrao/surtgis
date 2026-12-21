@@ -297,8 +297,9 @@ cargo test --test cross_validation
 Each release is archived on Zenodo. Cite the software with the concept DOI
 [10.5281/zenodo.22970701](https://doi.org/10.5281/zenodo.22970701) (always the
 latest release) or a version DOI such as
-[10.5281/zenodo.25429993](https://doi.org/10.5281/zenodo.25429993) for v1.12.0
-(v1.11.2: [10.5281/zenodo.25316116](https://doi.org/10.5281/zenodo.25316116),
+[10.5281/zenodo.25471430](https://doi.org/10.5281/zenodo.25471430) for v1.13.0
+(v1.12.0: [10.5281/zenodo.25429993](https://doi.org/10.5281/zenodo.25429993),
+v1.11.2: [10.5281/zenodo.25316116](https://doi.org/10.5281/zenodo.25316116),
 v1.11.1: [10.5281/zenodo.25315151](https://doi.org/10.5281/zenodo.25315151),
 v1.11.0: [10.5281/zenodo.25291997](https://doi.org/10.5281/zenodo.25291997),
 v1.10.9: [10.5281/zenodo.25260092](https://doi.org/10.5281/zenodo.25260092),
