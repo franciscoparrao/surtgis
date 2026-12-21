@@ -377,6 +377,29 @@ pub enum Commands {
         /// Output GeoTIFF file
         output: PathBuf,
     },
+    /// GEM-15: Google's global 15 m surface and terrain models (CC BY 4.0),
+    /// read by range from the public bucket and mosaicked across UTM zones
+    #[cfg(all(feature = "cloud", feature = "projections"))]
+    Gem15 {
+        #[command(subcommand)]
+        command: Gem15Commands,
+    },
+    /// Convert DEM heights between vertical datums (WGS 84 ellipsoid,
+    /// EGM96, EGM2008), with the NGA geoid grids from the PROJ CDN read by
+    /// range
+    #[cfg(all(feature = "cloud", feature = "projections"))]
+    VerticalDatum {
+        /// Input DEM
+        input: PathBuf,
+        /// Output DEM
+        output: PathBuf,
+        /// Datum of the input heights: ellipsoid, egm96, egm2008
+        #[arg(long)]
+        from: String,
+        /// Datum of the output heights: ellipsoid, egm96, egm2008
+        #[arg(long)]
+        to: String,
+    },
     /// Read and process Cloud Optimized GeoTIFFs (COGs) via HTTP
     #[cfg(feature = "cloud")]
     Cog {
@@ -545,6 +568,46 @@ pub enum Commands {
     },
 }
 
+// ─── GEM-15 subcommands ─────────────────────────────────────────────────
+
+/// Subcommands of `surtgis gem15`. GEM-15 (Batchu et al. 2026, EarthArXiv
+/// 16034; CC BY 4.0) covers most ice-free land except Russia, China,
+/// Mongolia and Greenland; heights are EGM96; water and stereo failures
+/// are masked (NaN).
+#[cfg(all(feature = "cloud", feature = "projections"))]
+#[derive(Subcommand)]
+pub enum Gem15Commands {
+    /// Fetch a layer over a lon/lat box into one GeoTIFF
+    Fetch {
+        /// Output GeoTIFF
+        output: PathBuf,
+        /// Box in degrees: min_lon,min_lat,max_lon,max_lat
+        #[arg(long, allow_hyphen_values = true)]
+        bbox: String,
+        /// Layer: dtm, dsm, dsm_p5, dsm_p50, dsm_p95, dsm_std
+        #[arg(long, default_value = "dtm")]
+        layer: String,
+        /// Output CRS (EPSG code); default the UTM zone of the box centre
+        #[arg(long)]
+        to: Option<String>,
+        /// Output cell size in output-CRS units (default 15 m)
+        #[arg(long)]
+        res: Option<f64>,
+        /// Convert heights from EGM96 to this datum (egm2008, ellipsoid)
+        #[arg(long)]
+        to_datum: Option<String>,
+    },
+    /// List the tiles a lon/lat box touches and whether they exist
+    Tiles {
+        /// Box in degrees: min_lon,min_lat,max_lon,max_lat
+        #[arg(long, allow_hyphen_values = true)]
+        bbox: String,
+        /// Layer whose files to list
+        #[arg(long, default_value = "dtm")]
+        layer: String,
+    },
+}
+
 // ─── Uncertainty subcommands ────────────────────────────────────────────
 
 /// Subcommands of `surtgis uncertainty`. Each writes
@@ -642,6 +705,12 @@ pub enum UncertaintyCommands {
         /// Accumulation threshold in cells for streams and hand
         #[arg(long, default_value_t = 1000.0)]
         threshold: f64,
+        /// Vertical datum of each input, comma-separated in input order
+        /// (ellipsoid, egm96, egm2008); every DEM is converted to the
+        /// datum of the first. E.g. Copernicus,NASADEM,GEM-15 =
+        /// egm2008,egm96,egm96
+        #[arg(long)]
+        datums: Option<String>,
     },
 }
 
@@ -2413,6 +2482,10 @@ pub enum CogCommands {
         /// Bounding box: min_x,min_y,max_x,max_y
         #[arg(long)]
         bbox: String,
+        /// CRS of --bbox when it is not the raster's, e.g. 4326 or EPSG:4326 for
+        /// lon/lat; the box is reprojected (edges densified) to the raster CRS
+        #[arg(long)]
+        bbox_crs: Option<String>,
         /// Overview level (0 = full resolution)
         #[arg(long)]
         overview: Option<usize>,
@@ -2426,6 +2499,10 @@ pub enum CogCommands {
         /// Bounding box: min_x,min_y,max_x,max_y
         #[arg(long)]
         bbox: String,
+        /// CRS of --bbox when it is not the raster's, e.g. 4326 or EPSG:4326 for
+        /// lon/lat; the box is reprojected (edges densified) to the raster CRS
+        #[arg(long)]
+        bbox_crs: Option<String>,
         /// Output units: degrees, percent, radians
         #[arg(short, long, default_value = "degrees")]
         units: String,
@@ -2442,6 +2519,10 @@ pub enum CogCommands {
         /// Bounding box: min_x,min_y,max_x,max_y
         #[arg(long)]
         bbox: String,
+        /// CRS of --bbox when it is not the raster's, e.g. 4326 or EPSG:4326 for
+        /// lon/lat; the box is reprojected (edges densified) to the raster CRS
+        #[arg(long)]
+        bbox_crs: Option<String>,
         /// Output format: degrees, radians, compass
         #[arg(short, long, default_value = "degrees")]
         format: String,
@@ -2455,6 +2536,10 @@ pub enum CogCommands {
         /// Bounding box: min_x,min_y,max_x,max_y
         #[arg(long)]
         bbox: String,
+        /// CRS of --bbox when it is not the raster's, e.g. 4326 or EPSG:4326 for
+        /// lon/lat; the box is reprojected (edges densified) to the raster CRS
+        #[arg(long)]
+        bbox_crs: Option<String>,
         /// Sun azimuth in degrees (0=North, clockwise)
         #[arg(short, long, default_value = "315")]
         azimuth: f64,
@@ -2474,6 +2559,10 @@ pub enum CogCommands {
         /// Bounding box: min_x,min_y,max_x,max_y
         #[arg(long)]
         bbox: String,
+        /// CRS of --bbox when it is not the raster's, e.g. 4326 or EPSG:4326 for
+        /// lon/lat; the box is reprojected (edges densified) to the raster CRS
+        #[arg(long)]
+        bbox_crs: Option<String>,
         /// Neighborhood radius in cells
         #[arg(short, long, default_value = "1")]
         radius: usize,
@@ -2487,6 +2576,10 @@ pub enum CogCommands {
         /// Bounding box: min_x,min_y,max_x,max_y
         #[arg(long)]
         bbox: String,
+        /// CRS of --bbox when it is not the raster's, e.g. 4326 or EPSG:4326 for
+        /// lon/lat; the box is reprojected (edges densified) to the raster CRS
+        #[arg(long)]
+        bbox_crs: Option<String>,
         /// Minimum slope to enforce
         #[arg(long, default_value = "0.01")]
         min_slope: f64,

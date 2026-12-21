@@ -40,8 +40,9 @@ strip_ansi() {
 # gets its page without editing this script. Excludes `help` (meta) and
 # `completions` (shell setup, not geoprocessing).
 mapfile -t TOP_COMMANDS < <("$BIN" --help 2>&1 | strip_ansi | awk '
+    done { next }
     /^Commands:/ { in_cmds=1; next }
-    in_cmds && /^Options:/ { exit }
+    in_cmds && /^Options:/ { done=1; next }
     in_cmds && NF && $1 != "help" && $1 != "completions" { print $1 }
 ')
 
@@ -57,8 +58,9 @@ mapfile -t TOP_COMMANDS < <("$BIN" --help 2>&1 | strip_ansi | awk '
     echo ""
     for cmd in "${TOP_COMMANDS[@]}"; do
         desc=$("$BIN" --help 2>&1 | strip_ansi | awk -v cmd="$cmd" '
+    done { next }
             /^Commands:/ { in_cmds=1; next }
-            in_cmds && /^Options:/ { exit }
+            in_cmds && /^Options:/ { done=1; next }
             in_cmds {
                 # match lines like "  cmd    Description"
                 line = $0
@@ -66,7 +68,7 @@ mapfile -t TOP_COMMANDS < <("$BIN" --help 2>&1 | strip_ansi | awk '
                 n = split(line, parts, /[[:space:]][[:space:]]+/)
                 if (n >= 2 && parts[1] == cmd) {
                     print parts[2]
-                    exit
+                    done=1
                 }
             }
         ')
@@ -78,8 +80,9 @@ mapfile -t TOP_COMMANDS < <("$BIN" --help 2>&1 | strip_ansi | awk '
     echo "Available on every subcommand:"
     echo ""
     "$BIN" --help 2>&1 | strip_ansi | awk '
+    done { next }
         /^Options:/ { in_opts=1; next }
-        in_opts && /^$/ { exit }
+        in_opts && /^$/ { done=1; next }
         in_opts { print }
     ' | fence_help "$(cat)" > /tmp/_surtgis_globals.md
     cat /tmp/_surtgis_globals.md
@@ -93,8 +96,9 @@ for cmd in "${TOP_COMMANDS[@]}"; do
 
     # Does this command have subcommands?
     subs=$(echo "$help_text" | awk '
+    done { next }
         /^Commands:/ { in_cmds=1; next }
-        in_cmds && /^Options:/ { exit }
+        in_cmds && /^Options:/ { done=1; next }
         in_cmds && /^  [a-z]/ {
             sub(/^[[:space:]]+/, "")
             split($0, parts, /[[:space:]]/)
@@ -141,6 +145,7 @@ entries=$(for cmd in "${TOP_COMMANDS[@]}"; do
     printf '  - [`surtgis %s`](reference/cli/%s.md)\n' "$cmd" "$cmd"
 done)
 awk -v entries="$entries" '
+    done { next }
     skipping && /^  - \[`surtgis / { next }
     { skipping = 0; print }
     /^- \[CLI reference\]\(reference\/cli\/index\.md\)$/ { printf "%s\n", entries; skipping = 1 }

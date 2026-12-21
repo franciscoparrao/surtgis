@@ -292,6 +292,15 @@ fn run(cli: Cli) -> Result<()> {
         Commands::Mosaic { input, output } => handlers::mosaic::handle(input, output, compress)?,
         #[cfg(feature = "cloud")]
         Commands::Cog { action } => handlers::cog::handle(action, compress)?,
+        #[cfg(all(feature = "cloud", feature = "projections"))]
+        Commands::Gem15 { command } => handlers::gem15::handle(command, compress)?,
+        #[cfg(all(feature = "cloud", feature = "projections"))]
+        Commands::VerticalDatum {
+            input,
+            output,
+            from,
+            to,
+        } => handlers::gem15::vertical_datum(&input, &output, &from, &to, compress)?,
         #[cfg(feature = "cloud")]
         Commands::Stac { action } => handlers::stac::handle(action, compress)?,
         #[cfg(feature = "cloud")]

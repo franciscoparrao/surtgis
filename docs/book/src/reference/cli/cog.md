@@ -63,6 +63,7 @@ Arguments:
 Options:
       --bbox <BBOX>                  Bounding box: min_x,min_y,max_x,max_y
   -v, --verbose                      Verbose output
+      --bbox-crs <BBOX_CRS>          CRS of --bbox when it is not the raster's, e.g. 4326 or EPSG:4326 for lon/lat; the box is reprojected (edges densified) to the raster CRS
       --compress                     Compress output GeoTIFFs (deflate)
       --overview <OVERVIEW>          Overview level (0 = full resolution)
       --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
@@ -86,11 +87,12 @@ Arguments:
 Options:
       --bbox <BBOX>                  Bounding box: min_x,min_y,max_x,max_y
   -v, --verbose                      Verbose output
+      --bbox-crs <BBOX_CRS>          CRS of --bbox when it is not the raster's, e.g. 4326 or EPSG:4326 for lon/lat; the box is reprojected (edges densified) to the raster CRS
       --compress                     Compress output GeoTIFFs (deflate)
-  -u, --units <UNITS>                Output units: degrees, percent, radians [default: degrees]
       --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
-  -z, --z-factor <Z_FACTOR>          Vertical exaggeration: z' = z_factor * z (GDAL convention) [default: 1.0]
+  -u, --units <UNITS>                Output units: degrees, percent, radians [default: degrees]
       --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
+  -z, --z-factor <Z_FACTOR>          Vertical exaggeration: z' = z_factor * z (GDAL convention) [default: 1.0]
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help
@@ -110,6 +112,7 @@ Arguments:
 Options:
       --bbox <BBOX>                  Bounding box: min_x,min_y,max_x,max_y
   -v, --verbose                      Verbose output
+      --bbox-crs <BBOX_CRS>          CRS of --bbox when it is not the raster's, e.g. 4326 or EPSG:4326 for lon/lat; the box is reprojected (edges densified) to the raster CRS
       --compress                     Compress output GeoTIFFs (deflate)
   -f, --format <FORMAT>              Output format: degrees, radians, compass [default: degrees]
       --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
@@ -133,13 +136,14 @@ Arguments:
 Options:
       --bbox <BBOX>                  Bounding box: min_x,min_y,max_x,max_y
   -v, --verbose                      Verbose output
-  -a, --azimuth <AZIMUTH>            Sun azimuth in degrees (0=North, clockwise) [default: 315]
+      --bbox-crs <BBOX_CRS>          CRS of --bbox when it is not the raster's, e.g. 4326 or EPSG:4326 for lon/lat; the box is reprojected (edges densified) to the raster CRS
       --compress                     Compress output GeoTIFFs (deflate)
-  -l, --altitude <ALTITUDE>          Sun altitude in degrees above horizon [default: 45]
+  -a, --azimuth <AZIMUTH>            Sun azimuth in degrees (0=North, clockwise) [default: 315]
       --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+  -l, --altitude <ALTITUDE>          Sun altitude in degrees above horizon [default: 45]
       --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
-  -z, --z-factor <Z_FACTOR>          Vertical exaggeration: z' = z_factor * z (GDAL convention) [default: 1.0]
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
+  -z, --z-factor <Z_FACTOR>          Vertical exaggeration: z' = z_factor * z (GDAL convention) [default: 1.0]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
   -h, --help                         Print help
 ```
@@ -158,6 +162,7 @@ Arguments:
 Options:
       --bbox <BBOX>                  Bounding box: min_x,min_y,max_x,max_y
   -v, --verbose                      Verbose output
+      --bbox-crs <BBOX_CRS>          CRS of --bbox when it is not the raster's, e.g. 4326 or EPSG:4326 for lon/lat; the box is reprojected (edges densified) to the raster CRS
       --compress                     Compress output GeoTIFFs (deflate)
   -r, --radius <RADIUS>              Neighborhood radius in cells [default: 1]
       --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
@@ -181,6 +186,7 @@ Arguments:
 Options:
       --bbox <BBOX>                  Bounding box: min_x,min_y,max_x,max_y
   -v, --verbose                      Verbose output
+      --bbox-crs <BBOX_CRS>          CRS of --bbox when it is not the raster's, e.g. 4326 or EPSG:4326 for lon/lat; the box is reprojected (edges densified) to the raster CRS
       --compress                     Compress output GeoTIFFs (deflate)
       --min-slope <MIN_SLOPE>        Minimum slope to enforce [default: 0.01]
       --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
