@@ -8,6 +8,8 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-21
+
 ### Added
 
 - `surtgis gem15 fetch` / `tiles`: GEM-15, Google's global 15 m DSM,
