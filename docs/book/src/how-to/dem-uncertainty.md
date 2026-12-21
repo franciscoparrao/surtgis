@@ -119,6 +119,34 @@ measured against the LiDAR has an NMAD of 1.44°, and the error divided
 by the predicted sd has an NMAD of 0.99 (89 % within ±1.96, against 95 %
 for a Gaussian: the same heavy tails).
 
+### A second explanatory variable
+
+Slope does not explain everything: radar and stereo DEMs err more under
+trees and around buildings. `--bin-by` adds any raster as a second
+variable, `sd = a + b·tan(slope) + c·x`, fitted on slope × x classes:
+
+```bash
+# Canopy and building height from GEM-15 (DSM − DTM)
+surtgis gem15 fetch dsm.tif --bbox=… --layer dsm --to 32613
+surtgis gem15 fetch dtm.tif --bbox=… --layer dtm --to 32613
+surtgis imagery calc --expression "D - T" --band D=dsm.tif --band T=dtm.tif canopy.tif
+
+surtgis uncertainty fit-error cop_utm.tif --reference lidar.tif --bin-by canopy.tif -o sd.tif
+```
+
+The output lists, for each class of x, the NMAD of `dh / sd` with and
+without x. What matters is that it is even across classes. Values below
+1 in every class are normal: each class still mixes calm and rough
+cells. The fitted sd is rescaled so that `dh / sd` has NMAD 1 over all
+points, which is what the Monte Carlo assumes.
+
+Near Boulder, Copernicus GLO-30 against the 3DEP LiDAR with GEM-15
+canopy height as x gives `sd = 0.92 + 3.69·tan(slope) + 0.16·h`. The slope
+sd that the Monte Carlo then predicts calibrates evenly across canopy
+classes: the measured slope error divided by the predicted sd has an
+NMAD of 0.89–1.02 per class, against 0.76–1.24 with slope alone, and
+91 % of cells fall within ±1.96 (89 % with slope alone).
+
 ## Ensemble
 
 ```bash

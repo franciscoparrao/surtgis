@@ -688,6 +688,14 @@ pub enum UncertaintyCommands {
         /// Write the fitted model (bins, variogram, fit) as JSON
         #[arg(long)]
         report: Option<PathBuf>,
+        /// Second explanatory raster of the error sd (e.g. canopy or
+        /// building height, GEM-15 dsm_std): sd = a + b·tan(slope) + c·x.
+        /// Resampled onto the DEM grid if needed
+        #[arg(long)]
+        bin_by: Option<PathBuf>,
+        /// Classes of --bin-by within each slope class
+        #[arg(long, default_value_t = 5)]
+        by_bins: usize,
     },
     /// Ensemble: the derivative on several DEMs of the same area
     /// (Copernicus, FABDEM, ALOS…), summarised per cell. Every DEM is

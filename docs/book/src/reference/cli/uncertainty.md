@@ -78,6 +78,8 @@ Options:
       --max-lag <MAX_LAG>            Largest variogram lag, map units (default: a third of the extent of the points)
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
       --report <REPORT>              Write the fitted model (bins, variogram, fit) as JSON
+      --bin-by <BIN_BY>              Second explanatory raster of the error sd (e.g. canopy or building height, GEM-15 dsm_std): sd = a + b·tan(slope) + c·x. Resampled onto the DEM grid if needed
+      --by-bins <BY_BINS>            Classes of --bin-by within each slope class [default: 5]
   -h, --help                         Print help
 ```
 
