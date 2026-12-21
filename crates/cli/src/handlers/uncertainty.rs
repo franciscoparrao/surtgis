@@ -15,7 +15,12 @@ use surtgis_core::Raster;
 use crate::commands::UncertaintyCommands;
 use crate::helpers::{done, read_dem, spinner, write_result};
 
-pub fn handle(cmd: UncertaintyCommands, compress: bool) -> Result<()> {
+pub fn handle(
+    cmd: UncertaintyCommands,
+    compress: bool,
+    streaming: bool,
+    max_memory: Option<u64>,
+) -> Result<()> {
     match cmd {
         UncertaintyCommands::MonteCarlo {
             input,
@@ -31,6 +36,31 @@ pub fn handle(cmd: UncertaintyCommands, compress: bool) -> Result<()> {
         } => {
             let derivative = parse_derivative(&derivative, threshold)?;
             let model = error_model(rmse, range, &error, rmse_raster.is_some())?;
+            if crate::handlers::uncertainty_blocks::use_blocks(
+                &input,
+                &derivative,
+                crate::handlers::uncertainty_blocks::MC_BYTES_PER_CELL,
+                streaming,
+                max_memory,
+            )? {
+                let start = Instant::now();
+                crate::handlers::uncertainty_blocks::monte_carlo_blocks(
+                    &input,
+                    rmse_raster.as_deref(),
+                    &outdir,
+                    &derivative,
+                    &MonteCarloParams {
+                        error: model,
+                        realizations,
+                        seed,
+                        sd_map: None,
+                    },
+                    max_memory,
+                    compress,
+                )?;
+                done("Monte Carlo uncertainty (blocks)", &outdir, start.elapsed());
+                return Ok(());
+            }
             let dem = read_dem(&input)?;
             let sd_map = match &rmse_raster {
                 Some(p) => Some(align_to(&read_dem(p)?, &dem, p)?),
@@ -140,6 +170,34 @@ pub fn handle(cmd: UncertaintyCommands, compress: bool) -> Result<()> {
             }
             let derivative = parse_derivative(&derivative, threshold)?;
             let start = Instant::now();
+            if crate::handlers::uncertainty_blocks::use_blocks(
+                &inputs[0],
+                &derivative,
+                8 * inputs.len() as u64 + 80,
+                streaming,
+                max_memory,
+            )? {
+                let convert = |b: Raster<f64>, i: usize| -> Result<Raster<f64>> {
+                    match &datums {
+                        Some(d) if i > 0 => to_datum_of_first(&b, &d[i], &d[0], &inputs[i]),
+                        _ => Ok(b),
+                    }
+                };
+                crate::handlers::uncertainty_blocks::ensemble_blocks(
+                    &inputs,
+                    &outdir,
+                    &derivative,
+                    max_memory,
+                    compress,
+                    &convert,
+                )?;
+                done(
+                    "DEM ensemble uncertainty (blocks)",
+                    &outdir,
+                    start.elapsed(),
+                );
+                return Ok(());
+            }
             let reference = read_dem(&inputs[0])?;
             let mut members = vec![];
             for (i, path) in inputs.iter().enumerate().skip(1) {

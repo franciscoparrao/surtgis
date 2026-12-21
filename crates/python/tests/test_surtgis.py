@@ -728,3 +728,49 @@ def test_interpolation_values_accept_n_and_n1():
     a = np.asarray(surtgis.idw_interpolation(xy, vals, grid_rows=10, grid_cols=10, cellsize=10.0))
     b = np.asarray(surtgis.idw_interpolation(xy, vals.reshape(-1, 1), grid_rows=10, grid_cols=10, cellsize=10.0))
     np.testing.assert_array_equal(a, b)
+
+
+# ---------------------------------------------------------------------------
+# DEM uncertainty (experimental)
+# ---------------------------------------------------------------------------
+
+
+def _hills(n=60, cell=30.0):
+    i, j = np.mgrid[0:n, 0:n].astype("float64")
+    return 500.0 + 40.0 * np.sin(i / 9.0) * np.cos(j / 7.0) + 2.0 * i, cell
+
+
+def test_uncertainty_monte_carlo_is_deterministic_and_shaped():
+    dem, cell = _hills()
+    a = surtgis.uncertainty_monte_carlo(dem, cell, "slope", rmse=1.0, range=200.0, realizations=5, seed=3)
+    b = surtgis.uncertainty_monte_carlo(dem, cell, "slope", rmse=1.0, range=200.0, realizations=5, seed=3)
+    assert sorted(a) == ["count", "max", "mean", "min", "sd"]
+    np.testing.assert_array_equal(a["sd"], b["sd"])
+    assert a["sd"].shape == dem.shape
+    assert np.nanmax(a["count"]) == 5
+    aspect = surtgis.uncertainty_monte_carlo(dem, cell, "aspect", rmse=1.0, realizations=3)
+    assert "min" not in aspect  # circular statistics
+    with pytest.raises(ValueError, match="DEM error"):
+        surtgis.uncertainty_monte_carlo(dem, cell, "slope")
+
+
+def test_uncertainty_ensemble_identical_members_have_zero_spread():
+    dem, cell = _hills()
+    r = surtgis.uncertainty_ensemble([dem, dem.copy(), dem.copy()], cell, "slope")
+    assert np.nanmax(r["sd"]) < 1e-9
+    assert np.nanmax(r["count"]) == 3
+
+
+def test_fit_dem_error_recovers_a_bias():
+    dem, cell = _hills(120, 20.0)
+    rng = np.random.default_rng(0)
+    ii, jj = np.mgrid[2:118:2, 2:118:2]
+    ii, jj = ii.ravel(), jj.ravel()
+    gt = [500000.0, 20.0, 0.0, 6300000.0, 0.0, -20.0]
+    xs = gt[0] + (jj + 0.5) * gt[1]
+    ys = gt[3] + (ii + 0.5) * gt[5]
+    zs = dem[ii, jj] - 1.5 + rng.normal(0.0, 0.8, ii.size)
+    f = surtgis.fit_dem_error(dem, xs, ys, zs, geotransform=gt)
+    assert abs(f["bias"] - 1.5) < 0.15
+    assert f["sd_map"].shape == dem.shape
+    assert len(f["correlation"]) >= 1

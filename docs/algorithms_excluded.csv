@@ -92,3 +92,6 @@ relief,horizon_tan_map,utility,helper of ray_shade
 relief,water_depth,utility,part of detect_water
 algorithms,derive,helper,dispatches a derivative for monte_carlo and dem_ensemble
 algorithms,error_field,helper,error-field generator behind monte_carlo
+algorithms,error_field_window,variant,window of error_field for block processing
+algorithms,monte_carlo_block,variant,block form of monte_carlo (bounded memory)
+algorithms,dem_ensemble_block,variant,block form of dem_ensemble (bounded memory)

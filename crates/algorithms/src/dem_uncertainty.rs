@@ -95,6 +95,18 @@ impl Derivative {
     pub fn is_circular(&self) -> bool {
         matches!(self, Derivative::Aspect)
     }
+
+    /// Rows of context a block needs on each side to compute this
+    /// derivative exactly (a 3×3 window needs 1); `None` for derivatives
+    /// that depend on the whole flow network (flow accumulation, streams,
+    /// TWI, HAND), which cannot be computed by blocks.
+    pub fn halo(&self) -> Option<usize> {
+        match self {
+            Derivative::Elevation => Some(0),
+            Derivative::Slope | Derivative::Aspect | Derivative::Curvature(_) => Some(1),
+            _ => None,
+        }
+    }
 }
 
 /// Compute `derivative` on `dem`. NaN marks cells without a value
@@ -248,8 +260,11 @@ fn mix(mut z: u64) -> u64 {
 
 /// Standard normal deviate for one cell, a pure function of its inputs
 /// (Box–Muller on two hashed uniforms).
-fn normal_at(stream: u64, i: usize, j: usize) -> f64 {
-    let h = mix(stream ^ mix((i as u64) << 32 ^ j as u64));
+fn normal_at(stream: u64, i: i64, j: i64) -> f64 {
+    // Global cell coordinates, possibly negative (kernel padding): two
+    // chained bijective mixes, so (i, j) pairs never alias by construction
+    // of the bit layout.
+    let h = mix(mix(stream ^ i as u64) ^ j as u64);
     let h2 = mix(h);
     // Uniforms in (0, 1]: never 0, so ln is finite.
     let u1 = ((h >> 11) as f64 + 1.0) / (1u64 << 53) as f64;
@@ -281,6 +296,24 @@ pub fn error_field(
     seed: u64,
     realization: u64,
 ) -> Result<Array2<f64>> {
+    error_field_window(0, 0, rows, cols, cell, model, seed, realization)
+}
+
+/// The window `[row0, row0 + rows) × [col0, col0 + cols)` of the error
+/// field of the whole grid: noise is a function of global cell
+/// coordinates, so a window equals the same cells of [`error_field`] bit
+/// for bit, and a raster processed by blocks gets the same realizations.
+#[allow(clippy::too_many_arguments)]
+pub fn error_field_window(
+    row0: i64,
+    col0: i64,
+    rows: usize,
+    cols: usize,
+    cell: f64,
+    model: &ErrorModel,
+    seed: u64,
+    realization: u64,
+) -> Result<Array2<f64>> {
     model.validate()?;
     if !(cell.is_finite() && cell > 0.0) {
         return Err(Error::Algorithm(format!("cell size {cell} must be > 0")));
@@ -304,20 +337,25 @@ pub fn error_field(
                 .enumerate()
                 .for_each(|(i, row)| {
                     for (j, v) in row.iter_mut().enumerate() {
-                        *v += sd * normal_at(stream, i, j);
+                        *v += sd * normal_at(stream, row0 + i as i64, col0 + j as i64);
                     }
                 });
             continue;
         }
         let k = unit_variance_kernel(s);
         let r = k.len() / 2;
+        let ri = r as i64;
         let (pr, pc) = (rows + 2 * r, cols + 2 * r);
-        // Horizontal pass over padded white noise: (pr × cols).
+        // Horizontal pass over padded white noise: (pr × cols), padded row
+        // p is global row row0 − r + p, padded column q global col0 − r + q.
         let mut tmp = vec![0.0f64; pr * cols];
         tmp.par_chunks_mut(cols.max(1))
             .enumerate()
-            .for_each(|(i, out)| {
-                let noise: Vec<f64> = (0..pc).map(|j| normal_at(stream, i, j)).collect();
+            .for_each(|(p, out)| {
+                let gi = row0 - ri + p as i64;
+                let noise: Vec<f64> = (0..pc)
+                    .map(|q| normal_at(stream, gi, col0 - ri + q as i64))
+                    .collect();
                 for (j, o) in out.iter_mut().enumerate() {
                     *o = k
                         .iter()
@@ -403,10 +441,25 @@ impl Accumulator {
                 (self.rows, self.cols)
             )));
         }
-        let data = r
+        self.add_rows(r, 0)
+    }
+
+    /// Fold rows `start .. start + rows` of a taller realization in (a
+    /// block with halo rows above and below).
+    pub fn add_rows(&mut self, r: &Raster<f64>, start: usize) -> Result<()> {
+        let (rr, rc) = r.shape();
+        if rc != self.cols || start + self.rows > rr {
+            return Err(Error::Algorithm(format!(
+                "block {rr}×{rc} cannot supply rows {start}..{} of width {}",
+                start + self.rows,
+                self.cols
+            )));
+        }
+        let all = r
             .data()
             .as_slice()
             .ok_or_else(|| Error::Algorithm("raster data must be contiguous".into()))?;
+        let data = &all[start * rc..(start + self.rows) * rc];
         let circular = self.circular;
         for (i, &v) in data.iter().enumerate() {
             if !v.is_finite() {
@@ -506,6 +559,31 @@ pub fn monte_carlo(
     dem: &Raster<f64>,
     derivative: &Derivative,
     params: &MonteCarloParams,
+    progress: Option<&mut dyn FnMut(usize)>,
+) -> Result<UncertaintyStats> {
+    let rows = dem.shape().0;
+    monte_carlo_block(dem, 0, 0, rows, derivative, params, progress)
+}
+
+/// [`monte_carlo`] on one block of a larger DEM, for bounded-memory
+/// processing.
+///
+/// `block` holds rows `block_row0 ..` of the full DEM (its transform must
+/// be that of the block), including `derivative.halo()` rows of context
+/// above and below where the full DEM has them; the statistics are those
+/// of the `center_rows` rows starting at local row `center_start`.
+/// Because the error field is a function of global cell coordinates, the
+/// result equals the same rows of [`monte_carlo`] on the whole DEM bit for
+/// bit. `params.sd_map`, if any, must be on the block's grid. Derivatives
+/// without a halo (flow-based ones) need the whole DEM: `block` must be
+/// all of it.
+pub fn monte_carlo_block(
+    block: &Raster<f64>,
+    block_row0: usize,
+    center_start: usize,
+    center_rows: usize,
+    derivative: &Derivative,
+    params: &MonteCarloParams,
     mut progress: Option<&mut dyn FnMut(usize)>,
 ) -> Result<UncertaintyStats> {
     if params.realizations < 2 {
@@ -514,24 +592,30 @@ pub fn monte_carlo(
         ));
     }
     params.error.validate()?;
-    if dem.crs().is_some_and(|c| c.is_geographic()) || crate::terrain::looks_like_degrees(dem) {
+    if block.crs().is_some_and(|c| c.is_geographic()) || crate::terrain::looks_like_degrees(block) {
         return Err(Error::Algorithm(
             "Monte Carlo needs a projected DEM: error ranges are in map units \
              (reproject to UTM or similar first)"
                 .into(),
         ));
     }
-    let gt = dem.transform();
+    let gt = block.transform();
     let (cw, ch) = (gt.pixel_width.abs(), gt.pixel_height.abs());
     if (cw - ch).abs() > 1e-6 * cw.max(ch) {
         return Err(Error::Algorithm(format!(
             "Monte Carlo needs square cells, got {cw} × {ch}"
         )));
     }
-    let (rows, cols) = dem.shape();
+    let (rows, cols) = block.shape();
+    if center_start + center_rows > rows {
+        return Err(Error::Algorithm(format!(
+            "center rows {center_start}..{} exceed the block's {rows} rows",
+            center_start + center_rows
+        )));
+    }
     let sd_map = match &params.sd_map {
         Some(m) => {
-            surtgis_core::raster::check_aligned(&[dem, m])
+            surtgis_core::raster::check_aligned(&[block, m])
                 .map_err(|e| Error::Algorithm(format!("sd map is not on the DEM grid: {e}")))?;
             if m.data().iter().any(|v| *v < 0.0) {
                 return Err(Error::Algorithm("sd map has negative values".into()));
@@ -543,10 +627,19 @@ pub fn monte_carlo(
         }
         None => None,
     };
-    let base = derive(dem, &Derivative::Elevation)?;
-    let mut acc = Accumulator::new(rows, cols, derivative.is_circular());
+    let base = derive(block, &Derivative::Elevation)?;
+    let mut acc = Accumulator::new(center_rows, cols, derivative.is_circular());
     for k in 0..params.realizations {
-        let noise = error_field(rows, cols, cw, &params.error, params.seed, k as u64)?;
+        let noise = error_field_window(
+            block_row0 as i64,
+            0,
+            rows,
+            cols,
+            cw,
+            &params.error,
+            params.seed,
+            k as u64,
+        )?;
         let mut real = base.clone();
         match &sd_map {
             Some(m) => ndarray::Zip::from(real.data_mut())
@@ -556,12 +649,48 @@ pub fn monte_carlo(
             None => real.data_mut().zip_mut_with(&noise, |z, e| *z += e),
         }
         let d = derive(&real, derivative)?;
-        acc.add(&d)?;
+        acc.add_rows(&d, center_start)?;
         if let Some(p) = progress.as_mut() {
             p(k + 1);
         }
     }
-    Ok(acc.finish(dem))
+    Ok(acc.finish(&center_like(block, center_start, center_rows)))
+}
+
+/// A raster carrying the metadata (CRS, transform shifted down by
+/// `start` rows) of rows `start .. start + rows` of `block`.
+fn center_like(block: &Raster<f64>, start: usize, rows: usize) -> Raster<f64> {
+    let cols = block.shape().1;
+    let mut like = block.with_same_meta::<f64>(rows, cols);
+    let mut gt = *block.transform();
+    gt.origin_y += start as f64 * gt.pixel_height;
+    gt.origin_x += start as f64 * gt.row_rotation;
+    like.set_transform(gt);
+    like
+}
+
+/// [`dem_ensemble`] on one block: every member holds the same rows of
+/// its co-registered DEM (with `derivative.halo()` rows of context), and
+/// the statistics are those of the `center_rows` rows from `center_start`.
+pub fn dem_ensemble_block(
+    blocks: &[&Raster<f64>],
+    center_start: usize,
+    center_rows: usize,
+    derivative: &Derivative,
+) -> Result<UncertaintyStats> {
+    if blocks.len() < 2 {
+        return Err(Error::Algorithm("an ensemble needs at least 2 DEMs".into()));
+    }
+    surtgis_core::raster::check_aligned(blocks)?;
+    let cols = blocks[0].shape().1;
+    if center_start + center_rows > blocks[0].shape().0 {
+        return Err(Error::Algorithm("center rows exceed the block".into()));
+    }
+    let mut acc = Accumulator::new(center_rows, cols, derivative.is_circular());
+    for b in blocks {
+        acc.add_rows(&derive(b, derivative)?, center_start)?;
+    }
+    Ok(acc.finish(&center_like(blocks[0], center_start, center_rows)))
 }
 
 /// Ensemble uncertainty of `derivative` over co-registered DEMs (same
@@ -1321,7 +1450,8 @@ mod tests {
 
     /// Plant a known error model and recover it: bias 1.5 m, sd =
     /// 0.5 + 2·tan(slope), 30 % uncorrelated + 70 % Gaussian of range
-    /// 600 m.
+    /// 600 m. A single realization over ~10 ranges per side gives a noisy
+    /// variogram, so the check is on the median over 9 seeds.
     #[test]
     fn fit_error_model_recovers_a_planted_model() {
         use crate::interpolation::SamplePoint;
@@ -1343,67 +1473,65 @@ mod tests {
                 a
             }
         });
-        let z = error_field(
-            rows,
-            cols,
-            cell,
-            &ErrorModel {
-                components: vec![
-                    ErrorComponent {
-                        sd: 0.3f64.sqrt(),
-                        range: 0.0,
-                    },
-                    ErrorComponent {
-                        sd: 0.7f64.sqrt(),
-                        range: 600.0,
-                    },
-                ],
-            },
-            42,
-            0,
-        )
-        .unwrap();
-        // Reference = DEM − bias − sd·z, sampled at cell centres on a
-        // sparse lattice (as GNSS points would be).
+        let model = ErrorModel {
+            components: vec![
+                ErrorComponent {
+                    sd: 0.3f64.sqrt(),
+                    range: 0.0,
+                },
+                ErrorComponent {
+                    sd: 0.7f64.sqrt(),
+                    range: 600.0,
+                },
+            ],
+        };
         let gt = *dem.transform();
-        let mut refs = vec![];
-        for i in (5..rows - 5).step_by(3) {
-            for j in (5..cols - 5).step_by(3) {
-                let (x, y) = gt.pixel_to_geo(j, i);
-                let e = sd.data()[[i, j]] * z[[i, j]];
-                refs.push(SamplePoint {
-                    x,
-                    y,
-                    value: dem.data()[[i, j]] - bias - e,
-                });
+        let mut est: Vec<[f64; 5]> = vec![];
+        for seed in 40..49u64 {
+            let z = error_field(rows, cols, cell, &model, seed, 0).unwrap();
+            // Reference = DEM − bias − sd·z, sampled at cell centres on a
+            // sparse lattice (as GNSS points would be).
+            let mut refs = vec![];
+            for i in (5..rows - 5).step_by(3) {
+                for j in (5..cols - 5).step_by(3) {
+                    let (x, y) = gt.pixel_to_geo(j, i);
+                    let e = sd.data()[[i, j]] * z[[i, j]];
+                    refs.push(SamplePoint {
+                        x,
+                        y,
+                        value: dem.data()[[i, j]] - bias - e,
+                    });
+                }
             }
+            let f = fit_error_model(&dem, &refs, &ErrorFitParams::default()).unwrap();
+            let total: f64 = f.correlation.components.iter().map(|c| c.sd * c.sd).sum();
+            let nug = f
+                .correlation
+                .components
+                .iter()
+                .filter(|c| c.range == 0.0)
+                .map(|c| c.sd * c.sd)
+                .sum::<f64>()
+                / total;
+            let range = f
+                .correlation
+                .components
+                .iter()
+                .find(|c| c.range > 0.0)
+                .map(|c| c.range)
+                .unwrap_or(0.0);
+            est.push([f.bias, f.sd_intercept, f.sd_slope_coef, nug, range]);
         }
-        let f = fit_error_model(&dem, &refs, &ErrorFitParams::default()).unwrap();
-        assert!((f.bias - bias).abs() < 0.1, "bias {}", f.bias);
-        assert!((f.sd_intercept - a).abs() < 0.15, "a {}", f.sd_intercept);
-        assert!((f.sd_slope_coef - b).abs() < 0.35, "b {}", f.sd_slope_coef);
-        let total: f64 = f.correlation.components.iter().map(|c| c.sd * c.sd).sum();
-        let nug = f
-            .correlation
-            .components
-            .iter()
-            .filter(|c| c.range == 0.0)
-            .map(|c| c.sd * c.sd)
-            .sum::<f64>()
-            / total;
-        let range = f
-            .correlation
-            .components
-            .iter()
-            .find(|c| c.range > 0.0)
-            .map(|c| c.range)
-            .unwrap_or(0.0);
+        let med = |k: usize| median(&est.iter().map(|e| e[k]).collect::<Vec<_>>());
+        let (mb, ma, mbb, mn, mr) = (med(0), med(1), med(2), med(3), med(4));
         eprintln!(
-            "planted bias 1.5 a 0.5 b 2.0 nugget 0.30 range 600 | fitted bias {:.3} a {:.3} b {:.3} nugget {nug:.3} range {range:.0} ({} points)",
-            f.bias, f.sd_intercept, f.sd_slope_coef, f.n_points
+            "planted bias 1.5 a 0.5 b 2.0 nugget 0.30 range 600 | median over 9 seeds: bias {mb:.3} a {ma:.3} b {mbb:.3} nugget {mn:.3} range {mr:.0}"
         );
-        assert!((nug - 0.3).abs() < 0.15, "nugget fraction {nug}");
-        assert!((range - 600.0).abs() < 200.0, "range {range}");
+        assert!((mb - bias).abs() < 0.1, "bias {mb}");
+        assert!((ma - a).abs() < 0.15, "a {ma}");
+        assert!((mbb - b).abs() < 0.35, "b {mbb}");
+        assert!((mn - 0.3).abs() < 0.1, "nugget fraction {mn}");
+        assert!((mr - 600.0).abs() < 120.0, "range {mr}");
     }
 
     /// A second variable (a "canopy height" from 0 to 20 m) that raises
@@ -1507,6 +1635,82 @@ mod tests {
         );
         assert!(spread(&with_cal) < 0.5 * spread(&plain_cal));
         assert_eq!(plain.sd_by_coef, 0.0);
+    }
+
+    /// Processing by blocks with a 1-row halo gives the whole-DEM result
+    /// bit for bit (correlated noise is a function of global coordinates).
+    #[test]
+    fn blocks_equal_the_whole_dem_bit_for_bit() {
+        let dem = grid(90, 70, 30.0, |i, j| {
+            500.0 + 40.0 * ((i as f64) / 9.0).sin() * ((j as f64) / 7.0).cos() + 2.0 * i as f64
+        });
+        let p = MonteCarloParams {
+            error: ErrorModel {
+                components: vec![
+                    ErrorComponent {
+                        sd: 0.7,
+                        range: 0.0,
+                    },
+                    ErrorComponent {
+                        sd: 1.5,
+                        range: 400.0,
+                    },
+                ],
+            },
+            realizations: 6,
+            seed: 3,
+            sd_map: None,
+        };
+        for d in [
+            Derivative::Slope,
+            Derivative::Aspect,
+            Derivative::Curvature(CurvatureType::Plan),
+            Derivative::Elevation,
+        ] {
+            let full = monte_carlo(&dem, &d, &p, None).unwrap();
+            let halo = d.halo().unwrap();
+            let (rows, cols) = dem.shape();
+            let step = 17;
+            let mut r0 = 0;
+            while r0 < rows {
+                let r1 = (r0 + step).min(rows);
+                let (b0, b1) = (r0.saturating_sub(halo), (r1 + halo).min(rows));
+                let mut block = dem.with_same_meta::<f64>(b1 - b0, cols);
+                block
+                    .data_mut()
+                    .assign(&dem.data().slice(ndarray::s![b0..b1, ..]));
+                let mut gt = *dem.transform();
+                gt.origin_y += b0 as f64 * gt.pixel_height;
+                block.set_transform(gt);
+                let st = monte_carlo_block(&block, b0, r0 - b0, r1 - r0, &d, &p, None).unwrap();
+                for (a, b) in [
+                    (&st.mean, &full.mean),
+                    (&st.sd, &full.sd),
+                    (&st.count, &full.count),
+                ] {
+                    let fb = b.data().slice(ndarray::s![r0..r1, ..]);
+                    for (x, y) in a.data().iter().zip(fb.iter()) {
+                        assert!(
+                            x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan()),
+                            "{d:?} rows {r0}..{r1}: {x} vs {y}"
+                        );
+                    }
+                }
+                assert_eq!(
+                    st.mean.transform().origin_y,
+                    full.mean.transform().origin_y + r0 as f64 * gt.pixel_height
+                );
+                r0 = r1;
+            }
+        }
+    }
+
+    #[test]
+    fn flow_derivatives_have_no_halo() {
+        assert_eq!(Derivative::Hand { threshold: 10.0 }.halo(), None);
+        assert_eq!(Derivative::Streams { threshold: 10.0 }.halo(), None);
+        assert_eq!(Derivative::Twi.halo(), None);
+        assert_eq!(Derivative::Slope.halo(), Some(1));
     }
 
     #[test]

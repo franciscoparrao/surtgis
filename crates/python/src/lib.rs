@@ -234,6 +234,290 @@ fn vector_f64(py: Python<'_>, obj: &Bound<'_, PyAny>, name: &str) -> PyResult<Ve
     Ok(view.as_slice()?.to_vec())
 }
 
+// ===========================================================================
+// DEM uncertainty (dem_uncertainty::*) — EXPERIMENTAL
+// ===========================================================================
+
+fn parse_uncertainty_derivative(
+    name: &str,
+    threshold: f64,
+) -> PyResult<surtgis_algorithms::dem_uncertainty::Derivative> {
+    use surtgis_algorithms::dem_uncertainty::Derivative;
+    use surtgis_algorithms::terrain::CurvatureType;
+    Ok(match name.to_ascii_lowercase().replace('_', "-").as_str() {
+        "elevation" => Derivative::Elevation,
+        "slope" => Derivative::Slope,
+        "aspect" => Derivative::Aspect,
+        "curvature" | "curvature-general" => Derivative::Curvature(CurvatureType::General),
+        "curvature-profile" => Derivative::Curvature(CurvatureType::Profile),
+        "curvature-plan" => Derivative::Curvature(CurvatureType::Plan),
+        "flow-acc" | "flow-accumulation" => Derivative::FlowAccumulationLog10,
+        "streams" => Derivative::Streams { threshold },
+        "twi" => Derivative::Twi,
+        "hand" => Derivative::Hand { threshold },
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "unknown derivative '{other}': elevation, slope, aspect, curvature-general, \
+                 curvature-profile, curvature-plan, flow-acc, streams, twi, hand"
+            )));
+        }
+    })
+}
+
+fn uncertainty_stats_dict<'py>(
+    py: Python<'py>,
+    s: surtgis_algorithms::dem_uncertainty::UncertaintyStats,
+    circular: bool,
+) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    let d = pyo3::types::PyDict::new(py);
+    d.set_item("mean", raster_to_numpy(py, s.mean))?;
+    d.set_item("sd", raster_to_numpy(py, s.sd))?;
+    d.set_item("count", raster_to_numpy(py, s.count))?;
+    if !circular {
+        d.set_item("min", raster_to_numpy(py, s.min))?;
+        d.set_item("max", raster_to_numpy(py, s.max))?;
+    }
+    Ok(d)
+}
+
+/// A raster with a GDAL-order geotransform `(x0, dx, 0, y0, 0, dy)` (as
+/// rasterio's `transform.to_gdal()` returns), or the default
+/// `(0, cell_size, 0, 0, 0, -cell_size)`.
+fn numpy_to_raster_gt(
+    arr: &PyReadonlyArray2<'_, f64>,
+    cell_size: f64,
+    geotransform: Option<&[f64]>,
+) -> PyResult<Raster<f64>> {
+    let mut r = numpy_to_raster(arr, cell_size)?;
+    if let Some(g) = geotransform {
+        if g.len() != 6 {
+            return Err(PyValueError::new_err(
+                "geotransform must have 6 numbers (x0, dx, 0, y0, 0, dy), GDAL order",
+            ));
+        }
+        r.set_transform(GeoTransform::new(g[0], g[3], g[1], g[5]));
+    }
+    Ok(r)
+}
+
+/// Monte Carlo uncertainty of a DEM derivative (EXPERIMENTAL).
+///
+/// Each realization adds a spatially correlated Gaussian error field to
+/// the DEM and recomputes the derivative; per cell the result is the
+/// mean (probability for "streams"), sd, min, max and count. Error
+/// components add up: give ``rmse``/``range`` and/or ``errors`` as
+/// ``[[sd, range], ...]``. ``range`` is the practical range in map units
+/// (correlation 0.05 there; 0 = uncorrelated). With ``sd_map`` (per-cell
+/// error sd, same shape) the components only set the correlation
+/// structure. Same seed, same result for any thread count.
+///
+/// Args:
+///     dem: 2D numpy array (f64), projected, square cells.
+///     cell_size: cell size in map units (metres).
+///     derivative: elevation, slope, aspect, curvature-general,
+///         curvature-profile, curvature-plan, flow-acc, streams, twi, hand.
+///     rmse: sd of one error component, metres.
+///     range: practical range of that component, map units.
+///     errors: extra components as [[sd, range], ...].
+///     sd_map: per-cell error sd (heteroscedastic error), same shape.
+///     realizations: number of realizations (>= 2).
+///     seed: random seed.
+///     threshold: accumulation threshold (cells) for streams and hand.
+/// Returns:
+///     dict with numpy arrays "mean", "sd", "count", and "min", "max"
+///     (not for aspect, which is summarised on the circle).
+#[pyfunction]
+#[pyo3(signature = (dem, cell_size, derivative="slope", rmse=None, range=0.0, errors=None, sd_map=None, realizations=100, seed=0, threshold=1000.0))]
+#[allow(clippy::too_many_arguments)]
+fn uncertainty_monte_carlo<'py>(
+    py: Python<'py>,
+    dem: PyReadonlyArray2<'py, f64>,
+    cell_size: f64,
+    derivative: &str,
+    rmse: Option<f64>,
+    range: f64,
+    errors: Option<Vec<Vec<f64>>>,
+    sd_map: Option<PyReadonlyArray2<'py, f64>>,
+    realizations: usize,
+    seed: u64,
+    threshold: f64,
+) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    use surtgis_algorithms::dem_uncertainty::{
+        ErrorComponent, ErrorModel, MonteCarloParams, monte_carlo,
+    };
+    let d = parse_uncertainty_derivative(derivative, threshold)?;
+    let mut components = vec![];
+    if let Some(sd) = rmse {
+        components.push(ErrorComponent { sd, range });
+    }
+    for e in errors.unwrap_or_default() {
+        if e.len() != 2 {
+            return Err(PyValueError::new_err("each error must be [sd, range]"));
+        }
+        components.push(ErrorComponent {
+            sd: e[0],
+            range: e[1],
+        });
+    }
+    if components.is_empty() && sd_map.is_some() {
+        components.push(ErrorComponent { sd: 1.0, range });
+    }
+    if components.is_empty() {
+        return Err(PyValueError::new_err(
+            "give the DEM error with rmse=..., errors=[[sd, range], ...] or sd_map=...",
+        ));
+    }
+    let raster = numpy_to_raster(&dem, cell_size)?;
+    let sd_raster = match &sd_map {
+        Some(a) => Some(numpy_to_raster(a, cell_size)?),
+        None => None,
+    };
+    let params = MonteCarloParams {
+        error: ErrorModel { components },
+        realizations,
+        seed,
+        sd_map: sd_raster,
+    };
+    let stats = py
+        .detach(|| monte_carlo(&raster, &d, &params, None))
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    uncertainty_stats_dict(py, stats, d.is_circular())
+}
+
+/// Ensemble uncertainty of a DEM derivative over co-registered DEMs
+/// (EXPERIMENTAL): the derivative on each DEM, summarised per cell.
+///
+/// Args:
+///     dems: list of 2D numpy arrays (f64) of the same shape and grid.
+///     cell_size: cell size in map units (metres).
+///     derivative: as in uncertainty_monte_carlo.
+///     threshold: accumulation threshold (cells) for streams and hand.
+/// Returns:
+///     dict with numpy arrays "mean", "sd", "count", and "min", "max"
+///     (not for aspect).
+#[pyfunction]
+#[pyo3(signature = (dems, cell_size, derivative="slope", threshold=1000.0))]
+fn uncertainty_ensemble<'py>(
+    py: Python<'py>,
+    dems: Vec<PyReadonlyArray2<'py, f64>>,
+    cell_size: f64,
+    derivative: &str,
+    threshold: f64,
+) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    use surtgis_algorithms::dem_uncertainty::dem_ensemble;
+    let d = parse_uncertainty_derivative(derivative, threshold)?;
+    let rasters = dems
+        .iter()
+        .map(|a| numpy_to_raster(a, cell_size))
+        .collect::<PyResult<Vec<_>>>()?;
+    let refs: Vec<&Raster<f64>> = rasters.iter().collect();
+    let stats = py
+        .detach(|| dem_ensemble(&refs, &d))
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    uncertainty_stats_dict(py, stats, d.is_circular())
+}
+
+/// Fit the DEM error model from control data (EXPERIMENTAL).
+///
+/// ``x``, ``y``, ``z`` are control points (GNSS, LiDAR ground) in the
+/// DEM's CRS with their true elevation. Returns the bias (median DEM −
+/// reference), ``sd = a + b·tan(slope) [+ c·bin_by]`` fitted on the robust
+/// dispersion (NMAD) of slope (× bin_by) classes and rescaled so that
+/// dh/sd has NMAD 1, the per-cell ``sd_map``, and the correlation of the
+/// standardized error as ``[[relative_sd, range], ...]`` (a nugget plus a
+/// Gaussian structure) — the inputs of uncertainty_monte_carlo.
+///
+/// Args:
+///     dem: 2D numpy array (f64), projected.
+///     x: control point x coordinates (map units).
+///     y: control point y coordinates (map units).
+///     z: control point reference elevations.
+///     cell_size: cell size in map units (used without geotransform).
+///     geotransform: (x0, dx, 0, y0, 0, dy), GDAL order (rasterio:
+///         transform.to_gdal()); places the array in map coordinates.
+///     bin_by: optional second explanatory raster (same shape), e.g.
+///         canopy height.
+///     slope_bins: slope classes.
+///     by_bins: bin_by classes within each slope class.
+/// Returns:
+///     dict: bias, nmad, n_points, sd_intercept, sd_slope_coef,
+///     sd_by_coef, scale, correlation ([[relative_sd, range_m], ...]),
+///     sd_map (numpy array), calibration_by ([[x, nmad_std], ...]).
+#[pyfunction]
+#[pyo3(signature = (dem, x, y, z, cell_size=1.0, geotransform=None, bin_by=None, slope_bins=10, by_bins=5))]
+#[allow(clippy::too_many_arguments)]
+fn fit_dem_error<'py>(
+    py: Python<'py>,
+    dem: PyReadonlyArray2<'py, f64>,
+    x: &ArrayLike<'py>,
+    y: &ArrayLike<'py>,
+    z: &ArrayLike<'py>,
+    cell_size: f64,
+    geotransform: Option<Vec<f64>>,
+    bin_by: Option<PyReadonlyArray2<'py, f64>>,
+    slope_bins: usize,
+    by_bins: usize,
+) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    use surtgis_algorithms::dem_uncertainty::{ErrorFitParams, fit_error_model};
+    use surtgis_algorithms::interpolation::SamplePoint;
+    let (xs, ys, zs) = (
+        vector_f64(py, x, "x")?,
+        vector_f64(py, y, "y")?,
+        vector_f64(py, z, "z")?,
+    );
+    if xs.len() != ys.len() || xs.len() != zs.len() {
+        return Err(PyValueError::new_err(
+            "x, y and z must have the same length",
+        ));
+    }
+    let gt = geotransform.as_deref();
+    let raster = numpy_to_raster_gt(&dem, cell_size, gt)?;
+    let by = match &bin_by {
+        Some(a) => Some(numpy_to_raster_gt(a, cell_size, gt)?),
+        None => None,
+    };
+    let pts: Vec<SamplePoint> = xs
+        .iter()
+        .zip(&ys)
+        .zip(&zs)
+        .map(|((&x, &y), &value)| SamplePoint { x, y, value })
+        .collect();
+    let params = ErrorFitParams {
+        slope_bins,
+        by_bins,
+        bin_by: by,
+        ..Default::default()
+    };
+    let f = py
+        .detach(|| fit_error_model(&raster, &pts, &params))
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let d = pyo3::types::PyDict::new(py);
+    d.set_item("bias", f.bias)?;
+    d.set_item("nmad", f.nmad)?;
+    d.set_item("n_points", f.n_points)?;
+    d.set_item("sd_intercept", f.sd_intercept)?;
+    d.set_item("sd_slope_coef", f.sd_slope_coef)?;
+    d.set_item("sd_by_coef", f.sd_by_coef)?;
+    d.set_item("scale", f.scale)?;
+    d.set_item(
+        "correlation",
+        f.correlation
+            .components
+            .iter()
+            .map(|c| vec![c.sd, c.range])
+            .collect::<Vec<_>>(),
+    )?;
+    d.set_item(
+        "calibration_by",
+        f.calibration_by
+            .iter()
+            .map(|(x, z)| vec![*x, *z])
+            .collect::<Vec<_>>(),
+    )?;
+    d.set_item("sd_map", raster_to_numpy(py, f.sd_map))?;
+    Ok(d)
+}
+
 /// Build a Raster<u8> from a numpy 2D u8 array and cell_size.
 fn numpy_u8_to_raster(arr: &PyReadonlyArray2<'_, u8>, cell_size: f64) -> PyResult<Raster<u8>> {
     let shape = arr.shape();
@@ -3713,6 +3997,9 @@ fn surtgis(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Segmentation: SLIC / Felzenszwalb
     m.add_function(wrap_pyfunction!(slic_compute, m)?)?;
+    m.add_function(wrap_pyfunction!(uncertainty_monte_carlo, m)?)?;
+    m.add_function(wrap_pyfunction!(uncertainty_ensemble, m)?)?;
+    m.add_function(wrap_pyfunction!(fit_dem_error, m)?)?;
     m.add_function(wrap_pyfunction!(felzenszwalb_compute, m)?)?;
 
     // Pansharpening

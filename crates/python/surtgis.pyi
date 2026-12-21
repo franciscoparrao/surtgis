@@ -271,6 +271,36 @@ def fill_depressions(dem: npt.NDArray[np.float64], cell_size: float = 1.0) -> np
     """
     ...
 
+def fit_dem_error(dem: npt.NDArray[np.float64], x: npt.ArrayLike, y: npt.ArrayLike, z: npt.ArrayLike, cell_size: float = 1.0, geotransform: list[float] | None = None, bin_by: npt.NDArray[np.float64] | None = None, slope_bins: int = 10, by_bins: int = 5) -> dict[str, typing.Any]:
+    """Fit the DEM error model from control data (EXPERIMENTAL).
+
+``x``, ``y``, ``z`` are control points (GNSS, LiDAR ground) in the
+DEM's CRS with their true elevation. Returns the bias (median DEM −
+reference), ``sd = a + b·tan(slope) [+ c·bin_by]`` fitted on the robust
+dispersion (NMAD) of slope (× bin_by) classes and rescaled so that
+dh/sd has NMAD 1, the per-cell ``sd_map``, and the correlation of the
+standardized error as ``[[relative_sd, range], ...]`` (a nugget plus a
+Gaussian structure) — the inputs of uncertainty_monte_carlo.
+
+Args:
+    dem: 2D numpy array (f64), projected.
+    x: control point x coordinates (map units).
+    y: control point y coordinates (map units).
+    z: control point reference elevations.
+    cell_size: cell size in map units (used without geotransform).
+    geotransform: (x0, dx, 0, y0, 0, dy), GDAL order (rasterio:
+        transform.to_gdal()); places the array in map coordinates.
+    bin_by: optional second explanatory raster (same shape), e.g.
+        canopy height.
+    slope_bins: slope classes.
+    by_bins: bin_by classes within each slope class.
+Returns:
+    dict: bias, nmad, n_points, sd_intercept, sd_slope_coef,
+    sd_by_coef, scale, correlation ([[relative_sd, range_m], ...]),
+    sd_map (numpy array), calibration_by ([[x, nmad_std], ...]).
+    """
+    ...
+
 def flow_accumulation_adaptive_mfd(dem: npt.NDArray[np.float64], cell_size: float = 1.0, convergence: float = 8.9) -> npt.NDArray[np.float64]:
     """Adaptive MFD flow accumulation (MFD-md, Qin et al. 2007). `convergence` is the slope of the exponent f(e) = 1.1 + convergence × e, capped at 10.
     """
@@ -877,6 +907,51 @@ def twi_compute(dem: npt.NDArray[np.float64], cell_size: float = 1.0) -> npt.NDA
     """Compute TWI from a DEM: priority-flood fill → D8 → flow accumulation →
 slope in radians → ln(a / tan β). Same pipeline and result as the CLI's
 `hydrology twi`; the one-cell border, where the slope is undefined, is NaN.
+    """
+    ...
+
+def uncertainty_ensemble(dems: list[npt.NDArray[np.float64]], cell_size: float, derivative: str = "slope", threshold: float = 1000.0) -> dict[str, typing.Any]:
+    """Ensemble uncertainty of a DEM derivative over co-registered DEMs
+(EXPERIMENTAL): the derivative on each DEM, summarised per cell.
+
+Args:
+    dems: list of 2D numpy arrays (f64) of the same shape and grid.
+    cell_size: cell size in map units (metres).
+    derivative: as in uncertainty_monte_carlo.
+    threshold: accumulation threshold (cells) for streams and hand.
+Returns:
+    dict with numpy arrays "mean", "sd", "count", and "min", "max"
+    (not for aspect).
+    """
+    ...
+
+def uncertainty_monte_carlo(dem: npt.NDArray[np.float64], cell_size: float, derivative: str = "slope", rmse: float | None = None, range: float = 0.0, errors: list[list[float]] | None = None, sd_map: npt.NDArray[np.float64] | None = None, realizations: int = 100, seed: int = 0, threshold: float = 1000.0) -> dict[str, typing.Any]:
+    """Monte Carlo uncertainty of a DEM derivative (EXPERIMENTAL).
+
+Each realization adds a spatially correlated Gaussian error field to
+the DEM and recomputes the derivative; per cell the result is the
+mean (probability for "streams"), sd, min, max and count. Error
+components add up: give ``rmse``/``range`` and/or ``errors`` as
+``[[sd, range], ...]``. ``range`` is the practical range in map units
+(correlation 0.05 there; 0 = uncorrelated). With ``sd_map`` (per-cell
+error sd, same shape) the components only set the correlation
+structure. Same seed, same result for any thread count.
+
+Args:
+    dem: 2D numpy array (f64), projected, square cells.
+    cell_size: cell size in map units (metres).
+    derivative: elevation, slope, aspect, curvature-general,
+        curvature-profile, curvature-plan, flow-acc, streams, twi, hand.
+    rmse: sd of one error component, metres.
+    range: practical range of that component, map units.
+    errors: extra components as [[sd, range], ...].
+    sd_map: per-cell error sd (heteroscedastic error), same shape.
+    realizations: number of realizations (>= 2).
+    seed: random seed.
+    threshold: accumulation threshold (cells) for streams and hand.
+Returns:
+    dict with numpy arrays "mean", "sd", "count", and "min", "max"
+    (not for aspect, which is summarised on the circle).
     """
     ...
 
