@@ -344,7 +344,6 @@ pub fn parse_advanced_curvature_type(s: &str) -> Result<AdvancedCurvatureType> {
     }
 }
 
-#[cfg(feature = "cloud")]
 /// `--bbox` for a remote COG, in the COG's CRS. With `bbox_crs` (an EPSG
 /// code such as `4326` or `EPSG:4326`) the box is reprojected to the COG's
 /// CRS: every edge is densified and the envelope taken, so the result
@@ -398,6 +397,7 @@ pub fn transform_bbox(b: BBox, from: u32, to: u32) -> Result<BBox> {
     anyhow::bail!("--bbox-crs needs a build with the `projections` feature")
 }
 
+#[cfg(feature = "cloud")]
 pub fn parse_bbox(s: &str) -> Result<BBox> {
     let parts: Vec<&str> = s.split(',').collect();
     if parts.len() != 4 {

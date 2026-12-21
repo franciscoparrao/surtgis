@@ -42,7 +42,7 @@ strip_ansi() {
 mapfile -t TOP_COMMANDS < <("$BIN" --help 2>&1 | strip_ansi | awk '
     done { next }
     /^Commands:/ { in_cmds=1; next }
-    in_cmds && /^Options:/ { done=1 }
+    in_cmds && /^Options:/ { done=1; next }
     in_cmds && NF && $1 != "help" && $1 != "completions" { print $1 }
 ')
 
@@ -60,7 +60,7 @@ mapfile -t TOP_COMMANDS < <("$BIN" --help 2>&1 | strip_ansi | awk '
         desc=$("$BIN" --help 2>&1 | strip_ansi | awk -v cmd="$cmd" '
     done { next }
             /^Commands:/ { in_cmds=1; next }
-            in_cmds && /^Options:/ { done=1 }
+            in_cmds && /^Options:/ { done=1; next }
             in_cmds {
                 # match lines like "  cmd    Description"
                 line = $0
@@ -82,7 +82,7 @@ mapfile -t TOP_COMMANDS < <("$BIN" --help 2>&1 | strip_ansi | awk '
     "$BIN" --help 2>&1 | strip_ansi | awk '
     done { next }
         /^Options:/ { in_opts=1; next }
-        in_opts && /^$/ { done=1 }
+        in_opts && /^$/ { done=1; next }
         in_opts { print }
     ' | fence_help "$(cat)" > /tmp/_surtgis_globals.md
     cat /tmp/_surtgis_globals.md
@@ -98,7 +98,7 @@ for cmd in "${TOP_COMMANDS[@]}"; do
     subs=$(echo "$help_text" | awk '
     done { next }
         /^Commands:/ { in_cmds=1; next }
-        in_cmds && /^Options:/ { done=1 }
+        in_cmds && /^Options:/ { done=1; next }
         in_cmds && /^  [a-z]/ {
             sub(/^[[:space:]]+/, "")
             split($0, parts, /[[:space:]]/)

@@ -37,7 +37,6 @@ CLI-surface change.
 - [`surtgis embeddings`](./embeddings.md) — Foundation-model embeddings (AlphaEarth, TESSERA, your own encoder) as rasters: similarity maps, PCA false colour, norms
 - [`surtgis segmentation`](./segmentation.md) — Image segmentation: SLIC superpixels and Felzenszwalb-Huttenlocher
 - [`surtgis statistics`](./statistics.md) — Statistics: focal, zonal, and spatial autocorrelation
-- [`surtgis Options:`](./Options:.md) — 
 
 ## Global flags
 

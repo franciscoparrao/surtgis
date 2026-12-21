@@ -49,6 +49,8 @@
   - [`surtgis rasterize`](reference/cli/rasterize.md)
   - [`surtgis resample`](reference/cli/resample.md)
   - [`surtgis mosaic`](reference/cli/mosaic.md)
+  - [`surtgis gem15`](reference/cli/gem15.md)
+  - [`surtgis vertical-datum`](reference/cli/vertical-datum.md)
   - [`surtgis cog`](reference/cli/cog.md)
   - [`surtgis stac`](reference/cli/stac.md)
   - [`surtgis pipeline`](reference/cli/pipeline.md)
