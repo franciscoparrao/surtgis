@@ -40,6 +40,8 @@ pub mod zarr_writer;
 
 #[cfg(feature = "cloud")]
 pub mod cog;
+#[cfg(all(feature = "cloud", feature = "projections"))]
+pub mod gem15;
 #[cfg(feature = "cloud")]
 pub mod stac;
 

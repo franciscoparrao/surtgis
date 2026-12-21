@@ -8,6 +8,27 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Added
+
+- `surtgis gem15 fetch` / `tiles`: GEM-15, Google's global 15 m DSM,
+  sub-cell percentiles and roughness, and DTM (Batchu et al. 2026,
+  EarthArXiv 16034, CC BY 4.0), read by range from the public bucket.
+  Tiles are addressed by name from a lon/lat box (the dataset has a
+  static STAC catalog, no search API), read window by window and
+  mosaicked on one grid, across UTM zones; same-zone cells are copied
+  unchanged (0 m difference with a direct read of the COG over 474,519
+  cells at Macul). Missing tiles (outside the coverage) are reported.
+  Library: `surtgis_cloud::gem15`.
+- `surtgis vertical-datum --from/--to` (ellipsoid, egm96, egm2008):
+  vertical datum conversion with the NGA geoid grids PROJ publishes as
+  COGs on its CDN, read by range. Agrees with GDAL's bilinear sampling of
+  the same grids to the millimetre. Also `gem15 fetch --to-datum` and
+  `uncertainty ensemble --datums` (one datum per input; every DEM is
+  converted to the first's). Library: `surtgis_cloud::geoid`.
+- `--bbox-crs <EPSG>` on every `surtgis cog` subcommand: give the box in
+  another CRS (e.g. 4326 for lon/lat); it is reprojected to the COG's CRS
+  with densified edges.
+
 ## [1.13.0] - 2026-12-21
 
 ### Added

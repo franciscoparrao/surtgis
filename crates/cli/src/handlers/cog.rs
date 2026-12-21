@@ -12,7 +12,7 @@ use surtgis_cloud::CogReaderOptions;
 use surtgis_cloud::blocking::CogReaderBlocking;
 
 use crate::commands::CogCommands;
-use crate::helpers::{done, parse_bbox, spinner, write_result};
+use crate::helpers::{done, spinner, write_result};
 use crate::streaming::read_cog_dem;
 
 pub fn handle(action: CogCommands, compress: bool) -> Result<()> {
@@ -72,9 +72,10 @@ pub fn handle(action: CogCommands, compress: bool) -> Result<()> {
             url,
             output,
             bbox,
+            bbox_crs,
             overview,
         } => {
-            let bbox = parse_bbox(&bbox)?;
+            let bbox = crate::helpers::cog_bbox(&url, &bbox, bbox_crs.as_deref())?;
             let pb = spinner("Fetching COG tiles...");
             let opts = CogReaderOptions::default();
             let mut reader =
@@ -95,10 +96,11 @@ pub fn handle(action: CogCommands, compress: bool) -> Result<()> {
             url,
             output,
             bbox,
+            bbox_crs,
             units,
             z_factor,
         } => {
-            let bbox = parse_bbox(&bbox)?;
+            let bbox = crate::helpers::cog_bbox(&url, &bbox, bbox_crs.as_deref())?;
             let dem = read_cog_dem(&url, &bbox)?;
             let units = match units.to_lowercase().as_str() {
                 "degrees" | "deg" | "d" => SlopeUnits::Degrees,
@@ -126,9 +128,10 @@ pub fn handle(action: CogCommands, compress: bool) -> Result<()> {
             url,
             output,
             bbox,
+            bbox_crs,
             format,
         } => {
-            let bbox = parse_bbox(&bbox)?;
+            let bbox = crate::helpers::cog_bbox(&url, &bbox, bbox_crs.as_deref())?;
             let dem = read_cog_dem(&url, &bbox)?;
             let fmt = match format.to_lowercase().as_str() {
                 "degrees" | "deg" | "d" => AspectOutput::Degrees,
@@ -150,11 +153,12 @@ pub fn handle(action: CogCommands, compress: bool) -> Result<()> {
             url,
             output,
             bbox,
+            bbox_crs,
             azimuth,
             altitude,
             z_factor,
         } => {
-            let bbox = parse_bbox(&bbox)?;
+            let bbox = crate::helpers::cog_bbox(&url, &bbox, bbox_crs.as_deref())?;
             let dem = read_cog_dem(&url, &bbox)?;
             let start = Instant::now();
             let result = hillshade(&dem, {
@@ -175,9 +179,10 @@ pub fn handle(action: CogCommands, compress: bool) -> Result<()> {
             url,
             output,
             bbox,
+            bbox_crs,
             radius,
         } => {
-            let bbox = parse_bbox(&bbox)?;
+            let bbox = crate::helpers::cog_bbox(&url, &bbox, bbox_crs.as_deref())?;
             let dem = read_cog_dem(&url, &bbox)?;
             let start = Instant::now();
             let result = tpi(&dem, {
@@ -195,9 +200,10 @@ pub fn handle(action: CogCommands, compress: bool) -> Result<()> {
             url,
             output,
             bbox,
+            bbox_crs,
             min_slope,
         } => {
-            let bbox = parse_bbox(&bbox)?;
+            let bbox = crate::helpers::cog_bbox(&url, &bbox, bbox_crs.as_deref())?;
             let dem = read_cog_dem(&url, &bbox)?;
             let start = Instant::now();
             let result =

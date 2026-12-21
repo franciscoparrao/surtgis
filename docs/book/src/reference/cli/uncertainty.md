@@ -98,6 +98,7 @@ Options:
   -d, --derivative <DERIVATIVE>      Derivative to evaluate [default: slope]
       --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
       --threshold <THRESHOLD>        Accumulation threshold in cells for streams and hand [default: 1000]
+      --datums <DATUMS>              Vertical datum of each input, comma-separated in input order (ellipsoid, egm96, egm2008); every DEM is converted to the datum of the first. E.g. Copernicus,NASADEM,GEM-15 = egm2008,egm96,egm96
       --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1

@@ -115,17 +115,42 @@ pub fn handle(cmd: UncertaintyCommands, compress: bool) -> Result<()> {
             outdir,
             derivative,
             threshold,
+            datums,
         } => {
             if inputs.len() < 2 {
                 bail!("an ensemble needs at least 2 DEMs");
+            }
+            let datums: Option<Vec<String>> = datums.map(|d| {
+                d.split(',')
+                    .map(|s| s.trim().to_string())
+                    .collect::<Vec<_>>()
+            });
+            if let Some(d) = &datums {
+                if d.len() != inputs.len() {
+                    bail!(
+                        "--datums lists {} datums for {} DEMs (one per input, in order)",
+                        d.len(),
+                        inputs.len()
+                    );
+                }
             }
             let derivative = parse_derivative(&derivative, threshold)?;
             let start = Instant::now();
             let reference = read_dem(&inputs[0])?;
             let mut members = vec![];
-            for path in &inputs[1..] {
+            for (i, path) in inputs.iter().enumerate().skip(1) {
                 let dem = read_dem(path)?;
-                members.push(align_to(&dem, &reference, path)?);
+                let aligned = align_to(&dem, &reference, path)?;
+                members.push(match &datums {
+                    Some(d) => to_datum_of_first(&aligned, &d[i], &d[0], path)?,
+                    None => aligned,
+                });
+            }
+            if datums.is_none() {
+                eprintln!(
+                    "  note: no --datums given; DEMs on different vertical datums (Copernicus \
+                     EGM2008, NASADEM/ALOS/GEM-15 EGM96) differ by a smooth offset"
+                );
             }
             let mut all: Vec<&Raster<f64>> = vec![&reference];
             all.extend(members.iter());
@@ -417,4 +442,34 @@ fn fit_error(
     }
     done("Error-model fit", output, start.elapsed());
     Ok(())
+}
+
+/// Convert an ensemble member from its datum to the first DEM's.
+#[cfg(all(feature = "cloud", feature = "projections"))]
+fn to_datum_of_first(dem: &Raster<f64>, from: &str, to: &str, path: &Path) -> Result<Raster<f64>> {
+    use surtgis_cloud::geoid::{VerticalDatum, convert_vertical};
+    let (f, t) = (VerticalDatum::parse(from)?, VerticalDatum::parse(to)?);
+    if f == t {
+        return Ok(dem.clone());
+    }
+    let out = convert_vertical(dem, f, t)
+        .with_context(|| format!("{}: vertical datum conversion failed", path.display()))?;
+    eprintln!(
+        "  {}: heights converted {} → {}",
+        path.display(),
+        f.name(),
+        t.name()
+    );
+    Ok(out)
+}
+
+#[cfg(not(all(feature = "cloud", feature = "projections")))]
+fn to_datum_of_first(dem: &Raster<f64>, from: &str, to: &str, path: &Path) -> Result<Raster<f64>> {
+    if from.trim().eq_ignore_ascii_case(to.trim()) {
+        return Ok(dem.clone());
+    }
+    bail!(
+        "{}: --datums needs a build with the `cloud` and `projections` features",
+        path.display()
+    )
 }

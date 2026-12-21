@@ -22,6 +22,14 @@ pub mod cloud_reader;
 pub mod cog_reader;
 pub mod decompress;
 pub mod error;
+/// GEM-15 global 15 m elevation models, read by range from the public
+/// bucket and mosaicked across UTM zones.
+#[cfg(all(feature = "native", feature = "projections"))]
+pub mod gem15;
+/// Vertical datum conversion (ellipsoid, EGM96, EGM2008) from the PROJ
+/// CDN geoid grids, read by range.
+#[cfg(all(feature = "native", feature = "projections"))]
+pub mod geoid;
 pub mod geotiff_keys;
 pub mod http;
 pub mod ifd;

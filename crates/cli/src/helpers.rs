@@ -345,6 +345,59 @@ pub fn parse_advanced_curvature_type(s: &str) -> Result<AdvancedCurvatureType> {
 }
 
 #[cfg(feature = "cloud")]
+/// `--bbox` for a remote COG, in the COG's CRS. With `bbox_crs` (an EPSG
+/// code such as `4326` or `EPSG:4326`) the box is reprojected to the COG's
+/// CRS: every edge is densified and the envelope taken, so the result
+/// covers the requested area.
+#[cfg(feature = "cloud")]
+pub fn cog_bbox(url: &str, bbox: &str, bbox_crs: Option<&str>) -> Result<BBox> {
+    let b = parse_bbox(bbox)?;
+    let Some(crs) = bbox_crs else {
+        return Ok(b);
+    };
+    let from: u32 = crs
+        .trim()
+        .trim_start_matches("EPSG:")
+        .trim_start_matches("epsg:")
+        .parse()
+        .with_context(|| format!("--bbox-crs '{crs}': expected an EPSG code such as 4326"))?;
+    let reader = surtgis_cloud::blocking::CogReaderBlocking::open(
+        url,
+        surtgis_cloud::CogReaderOptions::default(),
+    )
+    .context("Failed to open remote COG")?;
+    let to = reader
+        .metadata()
+        .crs
+        .as_ref()
+        .and_then(|c| c.epsg())
+        .context("the COG has no EPSG code to reproject --bbox into")?;
+    transform_bbox(b, from, to)
+}
+
+/// Reproject a box between EPSG codes (edges densified, envelope taken).
+#[cfg(all(feature = "cloud", feature = "projections"))]
+pub fn transform_bbox(b: BBox, from: u32, to: u32) -> Result<BBox> {
+    if from == to {
+        return Ok(b);
+    }
+    let tf = surtgis_core::warp::Transformer::new(from, to)
+        .map_err(|e| anyhow::anyhow!("--bbox-crs: {e}"))?;
+    let gt =
+        surtgis_core::GeoTransform::new(b.min_x, b.max_y, b.max_x - b.min_x, -(b.max_y - b.min_y));
+    let t = surtgis_core::warp::target_bounds(&gt, 1, 1, &tf)
+        .map_err(|e| anyhow::anyhow!("--bbox-crs: {e}"))?;
+    Ok(BBox::new(t.min_x, t.min_y, t.max_x, t.max_y))
+}
+
+#[cfg(all(feature = "cloud", not(feature = "projections")))]
+pub fn transform_bbox(b: BBox, from: u32, to: u32) -> Result<BBox> {
+    if from == to {
+        return Ok(b);
+    }
+    anyhow::bail!("--bbox-crs needs a build with the `projections` feature")
+}
+
 pub fn parse_bbox(s: &str) -> Result<BBox> {
     let parts: Vec<&str> = s.split(',').collect();
     if parts.len() != 4 {
