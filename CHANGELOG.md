@@ -8,6 +8,33 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Added
+
+- `surtgis uncertainty monte-carlo` and `ensemble` process large DEMs by
+  blocks (EXPERIMENTAL): when the in-memory working set (≈120 bytes per
+  cell for Monte Carlo) exceeds the memory budget, or with `--streaming`,
+  the DEM is read strip by strip with a halo and every output is written
+  strip by strip. Results equal the in-memory path bit for bit (with
+  `--output-dtype f32`; block outputs are Float32). A 10,000 × 10,000 DEM
+  ran in 1.6 GB of RAM instead of ~12 GB. Flow-based derivatives (flow
+  accumulation, streams, TWI, HAND) need the whole network and stay in
+  memory. In block mode the ensemble members and `--rmse-raster` must
+  already be on the first DEM's grid (`surtgis resample --reference`).
+  Library: `monte_carlo_block`, `dem_ensemble_block`,
+  `error_field_window`, `Derivative::halo`.
+- Python (EXPERIMENTAL): `surtgis.uncertainty_monte_carlo`,
+  `surtgis.uncertainty_ensemble` and `surtgis.fit_dem_error` (with a
+  GDAL-order `geotransform` and optional `bin_by`), returning dicts of
+  NumPy arrays and numbers. Monte Carlo from Python equals the CLI bit for
+  bit.
+
+### Changed
+
+- The Monte Carlo error field is now a function of global cell
+  coordinates (needed for exact block processing): the same `--seed`
+  gives different realizations than in 1.12–1.15. Statistics are
+  unchanged in distribution.
+
 ## [1.15.0] - 2026-12-21
 
 ### Added

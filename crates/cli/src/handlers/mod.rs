@@ -35,6 +35,7 @@ pub mod temporal;
 pub mod terrain;
 pub mod texture;
 pub mod uncertainty;
+pub mod uncertainty_blocks;
 pub mod vector;
 pub mod zarr_writer;
 

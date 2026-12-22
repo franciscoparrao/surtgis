@@ -170,6 +170,53 @@ by 1.1° in slope, but HAND differs by 10 m at the median cell and only
 7,861 in just one. Derivatives that depend on the flow network inherit
 much more of the DEM choice than local ones.
 
+## Large DEMs
+
+When the in-memory Monte Carlo would not fit in the memory budget (about
+120 bytes per cell, so ~12 GB for 100 million cells) SurtGIS switches to
+blocks on its own, or when you pass `--streaming`; `--max-memory` sets
+the budget. The DEM is read strip by strip with a one-row halo and the
+outputs are written strip by strip, so memory follows the strip size:
+a 10,000 × 10,000 DEM ran in 1.6 GB. The result is the same as in memory,
+bit for bit, written as Float32.
+
+```bash
+surtgis --max-memory 2G uncertainty monte-carlo big_dem.tif -o out/ -d slope --rmse 2 --range 300
+```
+
+Blocks work for local derivatives (elevation, slope, aspect,
+curvatures). Flow accumulation, streams, TWI and HAND depend on the whole
+flow network: they run in memory, so clip a large DEM to the catchments
+you need. In block mode, ensemble members and `--rmse-raster` must
+already share the first DEM's grid: `surtgis resample in.tif out.tif
+--reference first.tif`.
+
+## From Python
+
+```python
+import numpy as np, rasterio, surtgis
+
+with rasterio.open("dem_utm.tif") as src:
+    dem = src.read(1).astype("float64")
+    gt = list(src.transform.to_gdal())
+    cell = src.res[0]
+
+# Error model from control points (x, y in the DEM's CRS, z true heights)
+fit = surtgis.fit_dem_error(dem, x, y, z, geotransform=gt)
+mc = surtgis.uncertainty_monte_carlo(
+    dem, cell, "slope", sd_map=fit["sd_map"], errors=fit["correlation"],
+    realizations=100, seed=1,
+)
+slope_sd = mc["sd"]
+
+ens = surtgis.uncertainty_ensemble([cop, fabdem, alos], cell, "hand", threshold=500)
+```
+
+`fit_dem_error` returns the bias, the sd model and its `sd_map`, and the
+correlation as `[[relative_sd, range], ...]`, ready for
+`uncertainty_monte_carlo`. The Monte Carlo from Python gives the same
+values as the CLI.
+
 ## Which to use
 
 - Use **Monte Carlo** when you know the error of your DEM (from a

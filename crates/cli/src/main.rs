@@ -315,7 +315,9 @@ fn run(cli: Cli) -> Result<()> {
         }
         Commands::Texture { algorithm } => handlers::texture::handle(algorithm, compress)?,
         Commands::Embeddings { command } => handlers::embeddings::handle(command, compress)?,
-        Commands::Uncertainty { command } => handlers::uncertainty::handle(command, compress)?,
+        Commands::Uncertainty { command } => {
+            handlers::uncertainty::handle(command, compress, streaming, mem_limit_bytes)?
+        }
         Commands::Segmentation { algorithm } => {
             handlers::segmentation::handle(algorithm, compress)?
         }
