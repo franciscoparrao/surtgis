@@ -38,11 +38,60 @@ pub fn spinner(msg: &str) -> ProgressBar {
 
 pub fn read_dem(path: &PathBuf) -> Result<surtgis_core::Raster<f64>> {
     let pb = spinner("Reading raster...");
-    let raster: surtgis_core::Raster<f64> =
-        read_geotiff(path, None).context("Failed to read raster")?;
+    let raster: surtgis_core::Raster<f64> = match read_geotiff(path, None) {
+        Ok(r) => r,
+        Err(e) => match read_with_cog_reader(path, &e.to_string()) {
+            Some(r) => r?,
+            None => return Err(anyhow::Error::new(e).context("Failed to read raster")),
+        },
+    };
     pb.finish_and_clear();
     info!("Input: {} x {}", raster.cols(), raster.rows());
     Ok(raster)
+}
+
+/// Local GeoTIFFs whose compression the native reader lacks (LERC, as in
+/// GDAL `COMPRESS=LERC_ZSTD` and the USGS 3DEP DTMs) are read through the
+/// COG reader, which also takes local paths. `None` when the error is of
+/// another kind (or the build has no cloud reader), so the caller reports
+/// the original error.
+#[cfg(feature = "cloud")]
+fn read_with_cog_reader(
+    path: &std::path::Path,
+    native_error: &str,
+) -> Option<Result<surtgis_core::Raster<f64>>> {
+    if !native_error.contains("compression method") {
+        return None;
+    }
+    let p = path.to_str()?;
+    Some((|| {
+        let mut reader = surtgis_cloud::blocking::CogReaderBlocking::open(
+            p,
+            surtgis_cloud::CogReaderOptions::default(),
+        )
+        .with_context(|| {
+            format!(
+                "{}: {native_error}; the COG reader could not open it either",
+                path.display()
+            )
+        })?;
+        let nodata = reader.metadata().nodata;
+        let mut r: surtgis_core::Raster<f64> = reader
+            .read_full(None)
+            .with_context(|| format!("Failed to read raster {}", path.display()))?;
+        if r.nodata().is_none() {
+            r.set_nodata(nodata);
+        }
+        Ok(r)
+    })())
+}
+
+#[cfg(not(feature = "cloud"))]
+fn read_with_cog_reader(
+    _path: &std::path::Path,
+    _native_error: &str,
+) -> Option<Result<surtgis_core::Raster<f64>>> {
+    None
 }
 
 pub fn read_u8(path: &PathBuf) -> Result<surtgis_core::Raster<u8>> {
