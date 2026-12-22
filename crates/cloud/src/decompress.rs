@@ -18,6 +18,8 @@ pub mod compression {
     pub const ZSTD: u16 = 50000;
     /// Adobe's DEFLATE variant (same codec, different tag value).
     pub const ADOBE_DEFLATE: u16 = 32946;
+    /// LERC (GDAL `COMPRESS=LERC`, `LERC_DEFLATE`, `LERC_ZSTD`).
+    pub const LERC: u16 = 34887;
 }
 
 /// TIFF sample format codes.
@@ -148,8 +150,135 @@ pub fn decompress_tile(
         #[cfg(not(feature = "zstd"))]
         compression::ZSTD => Err(CloudError::UnsupportedCompression(compression_code)),
 
+        #[cfg(feature = "lerc")]
+        compression::LERC => decode_lerc(data, expected_raw_size),
+
+        #[cfg(not(feature = "lerc"))]
+        compression::LERC => Err(CloudError::UnsupportedCompression(compression_code)),
+
         _ => Err(CloudError::UnsupportedCompression(compression_code)),
     }
+}
+
+/// Read `reader` to the end, refusing more than `cap` bytes.
+#[cfg(feature = "lerc")]
+fn read_capped(reader: impl std::io::Read, cap: usize, what: &str) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    reader
+        .take(cap as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| CloudError::Decompress(format!("{what}: {e}")))?;
+    if out.len() > cap {
+        return Err(CloudError::Decompress(format!(
+            "{what}: output exceeds {cap} bytes; malformed input"
+        )));
+    }
+    Ok(out)
+}
+
+/// Decode a LERC tile (TIFF compression 34887) to raw little-endian
+/// samples, pixel-interleaved, `expected_raw_size` bytes.
+///
+/// GDAL may wrap the LERC blob in DEFLATE or ZSTD (`LercParameters` tag
+/// 50674); the wrapper is recognised from the blob's own signature, so the
+/// tag is not needed. Cells outside the LERC validity mask become NaN for
+/// floating-point data (as libtiff does) and 0 for integers.
+#[cfg(feature = "lerc")]
+#[cfg_attr(
+    not(any(feature = "zstd", feature = "deflate")),
+    allow(unused_variables, unreachable_code)
+)]
+fn decode_lerc(data: &[u8], expected_raw_size: usize) -> Result<Vec<u8>> {
+    use lerc_core::PixelData;
+    use std::borrow::Cow;
+    const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+    let is_lerc = |b: &[u8]| b.starts_with(b"Lerc2 ") || b.starts_with(b"CntZImage ");
+    // A LERC blob is at most the raw samples plus header and mask.
+    let cap = expected_raw_size.saturating_mul(2).saturating_add(1 << 20);
+    let blob: Cow<[u8]> = if is_lerc(data) {
+        Cow::Borrowed(data)
+    } else if data.starts_with(&ZSTD_MAGIC) {
+        #[cfg(feature = "zstd")]
+        {
+            let dec = ruzstd::decoding::StreamingDecoder::new(data)
+                .map_err(|e| CloudError::Decompress(format!("LERC_ZSTD: {e}")))?;
+            Cow::Owned(read_capped(dec, cap, "LERC_ZSTD")?)
+        }
+        #[cfg(not(feature = "zstd"))]
+        return Err(CloudError::Decompress(
+            "LERC_ZSTD tile needs the `zstd` feature".into(),
+        ));
+    } else if data.len() >= 2
+        && data[0] == 0x78
+        && ((data[0] as u16) << 8 | data[1] as u16) % 31 == 0
+    {
+        #[cfg(feature = "deflate")]
+        {
+            Cow::Owned(read_capped(
+                flate2::read::ZlibDecoder::new(data),
+                cap,
+                "LERC_DEFLATE",
+            )?)
+        }
+        #[cfg(not(feature = "deflate"))]
+        return Err(CloudError::Decompress(
+            "LERC_DEFLATE tile needs the `deflate` feature".into(),
+        ));
+    } else {
+        return Err(CloudError::Decompress(
+            "LERC tile is neither a LERC blob nor DEFLATE/ZSTD-wrapped".into(),
+        ));
+    };
+    if !is_lerc(&blob) {
+        return Err(CloudError::Decompress(
+            "LERC tile: unwrapped data is not a LERC blob".into(),
+        ));
+    }
+    let d = lerc_reader::decode(&blob).map_err(|e| CloudError::Decompress(format!("LERC: {e}")))?;
+    let (w, h, depth) = (
+        d.info.width as usize,
+        d.info.height as usize,
+        d.info.depth.max(1) as usize,
+    );
+    let valid = |pixel: usize| {
+        d.mask
+            .as_ref()
+            .is_none_or(|m| m.get(pixel).is_some_and(|&v| v != 0))
+    };
+    macro_rules! to_bytes {
+        ($v:expr, $invalid:expr) => {{
+            let mut out = Vec::with_capacity($v.len() * std::mem::size_of_val(&$v[0]));
+            for (i, x) in $v.iter().enumerate() {
+                let x = if valid(i / depth) { *x } else { $invalid };
+                out.extend_from_slice(&x.to_le_bytes());
+            }
+            out
+        }};
+    }
+    let n = w * h * depth;
+    let out = match &d.pixels {
+        PixelData::F32(v) if v.len() == n => to_bytes!(v, f32::NAN),
+        PixelData::F64(v) if v.len() == n => to_bytes!(v, f64::NAN),
+        PixelData::I8(v) if v.len() == n => to_bytes!(v, 0i8),
+        PixelData::U8(v) if v.len() == n => to_bytes!(v, 0u8),
+        PixelData::I16(v) if v.len() == n => to_bytes!(v, 0i16),
+        PixelData::U16(v) if v.len() == n => to_bytes!(v, 0u16),
+        PixelData::I32(v) if v.len() == n => to_bytes!(v, 0i32),
+        PixelData::U32(v) if v.len() == n => to_bytes!(v, 0u32),
+        _ => {
+            return Err(CloudError::Decompress(format!(
+                "LERC: {w}×{h}×{depth} blob does not match its sample count"
+            )));
+        }
+    };
+    if out.len() != expected_raw_size {
+        return Err(CloudError::Decompress(format!(
+            "LERC: blob decodes to {} bytes, the tile needs {expected_raw_size}",
+            out.len()
+        )));
+    }
+    Ok(out)
 }
 
 /// Inflate `reader` into a buffer, refusing to allocate past `cap` bytes.
@@ -539,6 +668,92 @@ impl LeRead for f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "lerc")]
+    mod lerc {
+        use super::*;
+        use lerc_writer::{EncodeOptions, MaskView, RasterView, encode};
+
+        /// A 16×12 float tile with a hole, LERC-encoded losslessly.
+        fn tile() -> (Vec<f32>, Vec<u8>, Vec<u8>) {
+            let (w, h) = (16u32, 12u32);
+            let vals: Vec<f32> = (0..w * h).map(|i| 1000.0 + i as f32 * 0.25).collect();
+            let mask: Vec<u8> = (0..w * h).map(|i| (i % 7 != 3) as u8).collect();
+            let mut opts = EncodeOptions::default();
+            opts.max_z_error = 0.0;
+            let blob = encode(
+                RasterView::new(w, h, 1, &vals).unwrap(),
+                Some(MaskView::new(w, h, &mask).unwrap()),
+                opts,
+            )
+            .unwrap();
+            (vals, mask, blob)
+        }
+
+        fn as_f32(b: &[u8]) -> Vec<f32> {
+            b.chunks_exact(4)
+                .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+                .collect()
+        }
+
+        fn check(out: &[u8], vals: &[f32], mask: &[u8]) {
+            for ((got, want), m) in as_f32(out).iter().zip(vals).zip(mask) {
+                if *m == 0 {
+                    assert!(got.is_nan(), "masked cell must be NaN, got {got}");
+                } else {
+                    assert_eq!(got.to_bits(), want.to_bits());
+                }
+            }
+        }
+
+        #[test]
+        fn plain_deflate_and_zstd_wrapped_tiles_decode_identically() {
+            let (vals, mask, blob) = tile();
+            let n = vals.len() * 4;
+            check(
+                &decompress_tile(&blob, compression::LERC, n).unwrap(),
+                &vals,
+                &mask,
+            );
+            #[cfg(feature = "deflate")]
+            {
+                use std::io::Write;
+                let mut z =
+                    flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+                z.write_all(&blob).unwrap();
+                let wrapped = z.finish().unwrap();
+                check(
+                    &decompress_tile(&wrapped, compression::LERC, n).unwrap(),
+                    &vals,
+                    &mask,
+                );
+            }
+            #[cfg(feature = "zstd")]
+            {
+                let mut wrapped = Vec::new();
+                ruzstd::encoding::compress(
+                    &blob[..],
+                    &mut wrapped,
+                    ruzstd::encoding::CompressionLevel::Fastest,
+                );
+                check(
+                    &decompress_tile(&wrapped, compression::LERC, n).unwrap(),
+                    &vals,
+                    &mask,
+                );
+            }
+        }
+
+        #[test]
+        fn wrong_size_and_garbage_are_errors_not_panics() {
+            let (vals, _, blob) = tile();
+            assert!(decompress_tile(&blob, compression::LERC, vals.len() * 4 + 4).is_err());
+            assert!(decompress_tile(b"not a lerc blob at all", compression::LERC, 64).is_err());
+            let mut truncated = blob.clone();
+            truncated.truncate(blob.len() / 2);
+            assert!(decompress_tile(&truncated, compression::LERC, vals.len() * 4).is_err());
+        }
+    }
 
     #[test]
     fn test_decompress_none() {

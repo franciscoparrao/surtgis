@@ -8,6 +8,23 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Added
+
+- LERC-compressed GeoTIFFs (compression 34887; GDAL `COMPRESS=LERC`,
+  `LERC_DEFLATE`, `LERC_ZSTD`) in the COG reader, decoded in pure Rust by
+  `lerc-reader` (MIT/Apache-2.0; allocations capped at 512 MiB). This
+  opens the USGS 3DEP LiDAR DTMs on Planetary Computer (LERC v4 wrapped
+  in ZSTD) to `stac fetch-mosaic`, `cog fetch`, `serve` and every remote
+  read. The wrapper is recognised from the tile's own signature; cells
+  outside the LERC mask become NaN (floats) or 0 (integers), as in
+  libtiff. A 2001 × 2000 window of a 3DEP DTM equals GDAL's read bit for
+  bit (4,000,634 cells, same NaN cells). New cargo feature `lerc` of
+  `surtgis-cloud`, on by default.
+- Local LERC GeoTIFFs: commands that read a DEM (`read_dem`) fall back to
+  the COG reader when the native reader does not know the compression.
+  The block (streaming) path and multi-band readers do not have this
+  fallback yet.
+
 ## [1.16.0] - 2026-12-21
 
 ### Added
