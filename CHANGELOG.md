@@ -8,6 +8,8 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-21
+
 ### Added
 
 - `surtgis uncertainty monte-carlo` and `ensemble` process large DEMs by
