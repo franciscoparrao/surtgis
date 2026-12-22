@@ -32,16 +32,21 @@ Global DEMs do not share a vertical reference:
 |---|---|
 | Copernicus GLO-30, FABDEM | EGM2008 |
 | SRTM, NASADEM, ALOS AW3D30, GEM-15 | EGM96 |
+| USGS 3DEP (LiDAR DTMs) | NAVD88 (GEOID18) |
 | GNSS, ICESat-2 | WGS 84 ellipsoid |
 
 The difference is smooth and usually below a metre (−0.08 to −0.35 m
 around Santiago), but it reaches several metres in some mountain ranges
-and it biases any comparison. SurtGIS converts with the NGA geoid grids
+and it biases any comparison. NAVD88 needs one more step: GEOID18 is
+relative to the NAD83(2011) ellipsoid, which sits about a metre from
+WGS 84 in the US, so SurtGIS adds the official NGS frame shift (as PROJ
+does). Near Boulder, NAVD88 → EGM2008 is −0.69 m. SurtGIS converts with the NGA geoid grids
 that PROJ publishes on its CDN, reading only the window around the
 raster:
 
 ```bash
 surtgis vertical-datum nasadem.tif nasadem_egm2008.tif --from egm96 --to egm2008
+surtgis vertical-datum lidar_3dep.tif lidar_egm2008.tif --from navd88 --to egm2008
 surtgis gem15 fetch dtm_egm2008.tif --bbox=… --to-datum egm2008
 surtgis uncertainty ensemble cop.tif nasadem.tif alos.tif gem15.tif -o out/ -d slope \
   --datums egm2008,egm96,egm96,egm96
