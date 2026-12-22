@@ -30,6 +30,14 @@ name: Python wheels (PyPI)
 #        Env:      pypi
 #   3. The first run of this workflow registers the trust, after which subsequent
 #      tag pushes publish without manual intervention.
+#
+# macOS runners: GitHub-hosted macOS arm64 capacity is short at times, and a
+# job can end "cancelled" with "The job was not acquired by Runner … capacity
+# constraints" (v1.10.9, v1.11.0, v1.16.0). Publishing therefore does not wait
+# on macOS: it runs once Linux, Windows and the sdist succeed, uploading the
+# macOS wheels when they exist. If they are missing, re-run the failed jobs of
+# the same run (`gh run rerun <run-id> --failed`): the macOS builds run again,
+# `publish` re-runs after them, and `skip-existing` uploads only the new wheels.
 
 on:
   push:
@@ -174,6 +182,13 @@ jobs:
   publish:
     name: Publish to PyPI
     needs: [linux, macos, windows, sdist]
+    # Publish without macOS when only macOS failed (runner capacity); never
+    # when another build failed.
+    if: >-
+      always() &&
+      needs.linux.result == 'success' &&
+      needs.windows.result == 'success' &&
+      needs.sdist.result == 'success'
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -186,6 +201,20 @@ jobs:
 
       - name: List artifacts
         run: ls -la dist/
+
+      - name: Note missing macOS wheels
+        if: needs.macos.result != 'success'
+        env:
+          MACOS_RESULT: ${{ needs.macos.result }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          msg="macOS wheels missing (macOS jobs: $MACOS_RESULT). Publishing the other wheels now; add the macOS ones with: gh run rerun $RUN_ID --failed"
+          echo "::warning title=macOS wheels missing::$msg"
+          {
+            echo "### macOS wheels missing"
+            echo ""
+            echo "$msg"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish via Trusted Publishing
         uses: pypa/gh-action-pypi-publish@release/v1
