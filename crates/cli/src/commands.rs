@@ -385,18 +385,18 @@ pub enum Commands {
         command: Gem15Commands,
     },
     /// Convert DEM heights between vertical datums (WGS 84 ellipsoid,
-    /// EGM96, EGM2008), with the NGA geoid grids from the PROJ CDN read by
-    /// range
+    /// EGM96, EGM2008, NAVD88 via GEOID18 and NAD83(2011)), with the geoid
+    /// grids from the PROJ CDN read by range
     #[cfg(all(feature = "cloud", feature = "projections"))]
     VerticalDatum {
         /// Input DEM
         input: PathBuf,
         /// Output DEM
         output: PathBuf,
-        /// Datum of the input heights: ellipsoid, egm96, egm2008
+        /// Datum of the input heights: ellipsoid, egm96, egm2008, navd88
         #[arg(long)]
         from: String,
-        /// Datum of the output heights: ellipsoid, egm96, egm2008
+        /// Datum of the output heights: ellipsoid, egm96, egm2008, navd88
         #[arg(long)]
         to: String,
     },
@@ -714,7 +714,7 @@ pub enum UncertaintyCommands {
         #[arg(long, default_value_t = 1000.0)]
         threshold: f64,
         /// Vertical datum of each input, comma-separated in input order
-        /// (ellipsoid, egm96, egm2008); every DEM is converted to the
+        /// (ellipsoid, egm96, egm2008, navd88); every DEM is converted to the
         /// datum of the first. E.g. Copernicus,NASADEM,GEM-15 =
         /// egm2008,egm96,egm96
         #[arg(long)]

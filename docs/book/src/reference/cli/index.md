@@ -24,7 +24,7 @@ CLI-surface change.
 - [`surtgis resample`](./resample.md) — Resample a raster to match the grid of a reference raster
 - [`surtgis mosaic`](./mosaic.md) — Mosaic multiple rasters into one covering the union extent
 - [`surtgis gem15`](./gem15.md) — GEM-15: Google's global 15 m surface and terrain models (CC BY 4.0), read by range from the public bucket and mosaicked across UTM zones
-- [`surtgis vertical-datum`](./vertical-datum.md) — Convert DEM heights between vertical datums (WGS 84 ellipsoid, EGM96, EGM2008), with the NGA geoid grids from the PROJ CDN read by range
+- [`surtgis vertical-datum`](./vertical-datum.md) — Convert DEM heights between vertical datums (WGS 84 ellipsoid, EGM96, EGM2008, NAVD88 via GEOID18 and NAD83(2011)), with the geoid grids from the PROJ CDN read by range
 - [`surtgis cog`](./cog.md) — Read and process Cloud Optimized GeoTIFFs (COGs) via HTTP
 - [`surtgis stac`](./stac.md) — Search and fetch data from STAC catalogs (Planetary Computer, Earth Search)
 - [`surtgis pipeline`](./pipeline.md) — Pipeline: integrated workflows for specific use cases (cloud feature only)

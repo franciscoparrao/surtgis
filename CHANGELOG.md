@@ -10,6 +10,15 @@ breaking changes only ship in a major version and are called out under a
 
 ### Added
 
+- `surtgis vertical-datum`, `uncertainty ensemble --datums` and the
+  library accept `navd88` (USGS 3DEP and other conterminous-US data).
+  NAVD88 is realised by GEOID18, which is relative to the NAD83(2011)
+  ellipsoid, so the conversion adds the ellipsoidal-height shift of the
+  NGS Helmert transformation ITRF2014 → NAD83(2011) (the EPSG parameters
+  PROJ uses, epoch 2010.0): about −0.3 to −1.5 m across the US. The shift
+  equals `cs2cs EPSG:6319 EPSG:7912` within 1 mm at four US sites; at
+  Boulder, NAVD88 → EGM2008 is −0.685 m (GEOID18 −15.585, frame shift
+  −0.865, EGM2008 −15.764). Outside GEOID18's coverage the result is NaN.
 - LERC-compressed GeoTIFFs (compression 34887; GDAL `COMPRESS=LERC`,
   `LERC_DEFLATE`, `LERC_ZSTD`) in the COG reader, decoded in pure Rust by
   `lerc-reader` (MIT/Apache-2.0; allocations capped at 512 MiB). This
