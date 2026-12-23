@@ -8,6 +8,8 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+## [1.17.0] - 2026-12-22
+
 ### Added
 
 - `surtgis vertical-datum`, `uncertainty ensemble --datums` and the

@@ -1,8 +1,8 @@
 cff-version: 1.2.0
 message: "If you use SurtGIS in your research, please cite the paper below."
 title: "SurtGIS"
-version: 1.16.0
-date-released: "2026-12-21"
+version: 1.17.0
+date-released: "2026-12-22"
 doi: 10.5281/zenodo.22970701
 identifiers:
   - type: doi
