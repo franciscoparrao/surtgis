@@ -6,6 +6,9 @@ date-released: "2026-12-22"
 doi: 10.5281/zenodo.22970701
 identifiers:
   - type: doi
+    value: 10.5281/zenodo.25549405
+    description: "Zenodo archive of release v1.17.0"
+  - type: doi
     value: 10.5281/zenodo.25508443
     description: "Zenodo archive of release v1.16.0"
   - type: doi
