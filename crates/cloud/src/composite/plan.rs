@@ -62,6 +62,162 @@ pub fn select_dates_by_coverage(
         .collect()
 }
 
+/// How the scene dates of a composite are chosen among the dates the search
+/// returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DateSelection {
+    /// Rank by the catalog's `eo:cloud_cover`, weighted by how many distinct
+    /// tiles the date has (see [`select_dates`]). No extra requests. Falls
+    /// back to [`Tiles`](Self::Tiles) when no item carries the property
+    /// (SAR, derived products). **Default since 1.18.0.**
+    #[default]
+    CloudCover,
+    /// Rank by the fraction of the *requested bbox* the date would actually
+    /// contribute: the cloud mask of every candidate date is read at a coarse
+    /// overview and passed through the same mask the composite applies. Costs
+    /// one small read per tile per candidate date; needs a mask asset.
+    LocalClear,
+    /// The rule up to 1.17.0: most STAC items first, earliest date on ties.
+    /// Blind to clouds, and "most items" also rewards duplicated items of the
+    /// same tile. Kept for reproducing old outputs.
+    Tiles,
+}
+
+impl DateSelection {
+    /// Short stable name (`cloud`, `local`, `tiles`), as the CLI spells it.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::CloudCover => "cloud",
+            Self::LocalClear => "local",
+            Self::Tiles => "tiles",
+        }
+    }
+}
+
+impl std::str::FromStr for DateSelection {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "cloud" | "cloud-cover" | "cloud_cover" => Ok(Self::CloudCover),
+            "local" | "scl" | "local-clear" => Ok(Self::LocalClear),
+            "tiles" | "coverage" | "legacy" => Ok(Self::Tiles),
+            other => Err(format!(
+                "unknown date selection '{other}' (expected cloud, local or tiles)"
+            )),
+        }
+    }
+}
+
+/// One acquisition date of the search result, with what is known about it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DateCandidate {
+    /// `YYYY-MM-DD`.
+    pub date: String,
+    /// STAC items of that date (duplicates of a tile included).
+    pub items: usize,
+    /// Distinct tiles (MGRS tile, WRS path/row…) among those items.
+    pub tiles: usize,
+    /// Mean `eo:cloud_cover` over the distinct tiles, in percent; `None`
+    /// when no item of the date carries it. This is the cloud cover of the
+    /// *whole* tiles, not of the bbox.
+    pub cloud_cover: Option<f64>,
+    /// Fraction (0–1) of the bbox left valid by the cloud mask, measured on
+    /// a coarse overview; only set by [`DateSelection::LocalClear`].
+    pub clear_fraction: Option<f64>,
+}
+
+impl DateCandidate {
+    /// The "unusable" percentage `--max-cloud` is compared against under
+    /// `method`: `100 × (1 − clear_fraction)` for the local measure, else
+    /// `eo:cloud_cover`. `None` when the date has no such measure.
+    pub fn cloud_percent(&self, method: DateSelection) -> Option<f64> {
+        match method {
+            DateSelection::LocalClear => self
+                .clear_fraction
+                .map(|f| 100.0 * (1.0 - f))
+                .or(self.cloud_cover),
+            _ => self.cloud_cover,
+        }
+    }
+}
+
+/// Choose up to `max_scenes` dates under `method`.
+///
+/// - [`Tiles`](DateSelection::Tiles): items descending, then date ascending
+///   — exactly [`select_dates_by_coverage`].
+/// - [`CloudCover`](DateSelection::CloudCover): descending *estimated clear
+///   share* `(tiles / max tiles of any date) × (1 − cloud_cover/100)`, then
+///   date ascending. The tile ratio keeps a clear date that only covers part
+///   of the bbox from beating a slightly hazier one that covers all of it;
+///   a date without `cloud_cover` ranks last.
+/// - [`LocalClear`](DateSelection::LocalClear): descending `clear_fraction`,
+///   then date ascending; dates that were not measured rank last.
+///
+/// `max_cloud` (percent) then drops the dates whose measure under `method`
+/// (see [`DateCandidate::cloud_percent`]) exceeds it. A date with no measure
+/// at all is kept: there is nothing to judge it by.
+pub fn select_dates(
+    mut candidates: Vec<DateCandidate>,
+    method: DateSelection,
+    max_scenes: usize,
+    max_cloud: Option<f64>,
+) -> Vec<DateCandidate> {
+    if let Some(limit) = max_cloud {
+        candidates.retain(|c| c.cloud_percent(method).is_none_or(|p| p <= limit));
+    }
+    let max_tiles = candidates.iter().map(|c| c.tiles).max().unwrap_or(1).max(1) as f64;
+    let score = |c: &DateCandidate| -> f64 {
+        match method {
+            DateSelection::Tiles => c.items as f64,
+            DateSelection::CloudCover => match c.cloud_cover {
+                Some(cc) => (c.tiles as f64 / max_tiles) * (1.0 - cc.clamp(0.0, 100.0) / 100.0),
+                None => -1.0,
+            },
+            DateSelection::LocalClear => c.clear_fraction.unwrap_or(-1.0),
+        }
+    };
+    candidates.sort_by(|a, b| {
+        score(b)
+            .partial_cmp(&score(a))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.date.cmp(&b.date))
+    });
+    candidates.truncate(max_scenes);
+    candidates
+}
+
+/// The UTM zone a composite grid should live in when its tiles come from
+/// more than one: the zone that contains the centre of the bbox if any tile
+/// is in it, else the zone most tiles are in (lowest EPSG on ties). `None`
+/// when no tile declares an EPSG.
+///
+/// Up to 1.17.0 the grid took the CRS of the first tile of the first date,
+/// so the zone of a two-zone composite depended on STAC listing order.
+pub fn pick_grid_epsg(tile_epsgs: &[u32], bbox_wgs84: &BBox) -> Option<u32> {
+    if tile_epsgs.is_empty() {
+        return None;
+    }
+    let lon = (bbox_wgs84.min_x + bbox_wgs84.max_x) / 2.0;
+    let lat = (bbox_wgs84.min_y + bbox_wgs84.max_y) / 2.0;
+    let zone = (((lon + 180.0) / 6.0).floor() as i64).clamp(0, 59) as u32 + 1;
+    let centre = if lat >= 0.0 {
+        32600 + zone
+    } else {
+        32700 + zone
+    };
+    if tile_epsgs.contains(&centre) {
+        return Some(centre);
+    }
+    let mut counts: std::collections::BTreeMap<u32, usize> = std::collections::BTreeMap::new();
+    for e in tile_epsgs {
+        *counts.entry(*e).or_default() += 1;
+    }
+    counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+        .map(|(e, _)| e)
+}
+
 /// Nominal decoded size of one COG tile for `catalog`, in bytes
 /// (`tile_px² × 8`). This is the servers' real internal tile dimension —
 /// Earth Search 1024², Planetary Computer 512² — **not** an empirical fudge
@@ -303,6 +459,134 @@ mod tests {
         let dates = select_dates_by_coverage(coverage, 3);
         // 4-tile dates first (tie → ascending date), then the 2-tile date.
         assert_eq!(dates, vec!["2026-01-01", "2026-01-03", "2026-01-05"]);
+    }
+
+    fn cand(date: &str, items: usize, tiles: usize, cc: Option<f64>) -> DateCandidate {
+        DateCandidate {
+            date: date.to_string(),
+            items,
+            tiles,
+            cloud_cover: cc,
+            clear_fraction: None,
+        }
+    }
+
+    /// The Vatnajökull dates of the 2026-12 report: the old rule took the
+    /// 6-item dates (three tiles, each listed twice) although they were 70–
+    /// 100 % cloudy, and never reached 2026-08-10 (3 items, 0–4 % cloud).
+    #[test]
+    fn cloud_selection_prefers_clear_dates_over_item_count() {
+        let pool = || {
+            vec![
+                cand("2026-07-06", 6, 3, Some(85.0)),
+                cand("2026-07-16", 6, 3, Some(51.0)),
+                cand("2026-07-29", 6, 3, Some(91.0)),
+                cand("2026-08-10", 3, 3, Some(2.2)),
+                cand("2026-08-25", 6, 3, Some(34.0)),
+                cand("2026-09-01", 5, 3, Some(21.0)),
+                cand("2026-07-20", 2, 2, Some(24.0)),
+            ]
+        };
+        let legacy: Vec<String> = select_dates(pool(), DateSelection::Tiles, 3, None)
+            .into_iter()
+            .map(|c| c.date)
+            .collect();
+        assert_eq!(legacy, vec!["2026-07-06", "2026-07-16", "2026-07-29"]);
+
+        let cloud: Vec<String> = select_dates(pool(), DateSelection::CloudCover, 3, None)
+            .into_iter()
+            .map(|c| c.date)
+            .collect();
+        assert_eq!(cloud, vec!["2026-08-10", "2026-09-01", "2026-08-25"]);
+    }
+
+    #[test]
+    fn cloud_selection_weighs_partial_tile_coverage() {
+        // A 2-of-3-tile date at 10 % (est. clear 0.60) loses to a full date
+        // at 30 % (0.70) but beats a full date at 50 % (0.50).
+        let pool = vec![
+            cand("2026-01-01", 2, 2, Some(10.0)),
+            cand("2026-01-02", 3, 3, Some(30.0)),
+            cand("2026-01-03", 3, 3, Some(50.0)),
+            cand("2026-01-04", 3, 3, None),
+        ];
+        let got: Vec<String> = select_dates(pool, DateSelection::CloudCover, 4, None)
+            .into_iter()
+            .map(|c| c.date)
+            .collect();
+        assert_eq!(
+            got,
+            vec!["2026-01-02", "2026-01-01", "2026-01-03", "2026-01-04"]
+        );
+    }
+
+    #[test]
+    fn max_cloud_filters_by_the_measure_of_the_method() {
+        let mut pool = vec![
+            cand("2026-01-01", 3, 3, Some(10.0)),
+            cand("2026-01-02", 3, 3, Some(40.0)),
+            cand("2026-01-03", 3, 3, None),
+        ];
+        let got = select_dates(pool.clone(), DateSelection::CloudCover, 9, Some(20.0));
+        let dates: Vec<&str> = got.iter().map(|c| c.date.as_str()).collect();
+        // 40 % is out; the unmeasured date stays (nothing to judge it by).
+        assert_eq!(dates, vec!["2026-01-01", "2026-01-03"]);
+
+        // Locally the first date is the cloudy one over the bbox.
+        pool[0].clear_fraction = Some(0.30);
+        pool[1].clear_fraction = Some(0.95);
+        pool[2].clear_fraction = Some(0.99);
+        let got = select_dates(pool, DateSelection::LocalClear, 9, Some(20.0));
+        let dates: Vec<&str> = got.iter().map(|c| c.date.as_str()).collect();
+        assert_eq!(dates, vec!["2026-01-03", "2026-01-02"]);
+    }
+
+    #[test]
+    fn tiles_selection_matches_the_legacy_function() {
+        let pool = vec![
+            cand("2026-01-05", 2, 2, Some(0.0)),
+            cand("2026-01-01", 4, 2, Some(99.0)),
+            cand("2026-01-03", 4, 4, Some(98.0)),
+            cand("2026-01-02", 1, 1, Some(1.0)),
+        ];
+        let legacy =
+            select_dates_by_coverage(pool.iter().map(|c| (c.date.clone(), c.items)).collect(), 3);
+        let new: Vec<String> = select_dates(pool, DateSelection::Tiles, 3, None)
+            .into_iter()
+            .map(|c| c.date)
+            .collect();
+        assert_eq!(new, legacy);
+    }
+
+    #[test]
+    fn date_selection_parses_cli_names() {
+        assert_eq!(
+            "cloud".parse::<DateSelection>(),
+            Ok(DateSelection::CloudCover)
+        );
+        assert_eq!(
+            "LOCAL".parse::<DateSelection>(),
+            Ok(DateSelection::LocalClear)
+        );
+        assert_eq!("tiles".parse::<DateSelection>(), Ok(DateSelection::Tiles));
+        assert!("clear".parse::<DateSelection>().is_err());
+        assert_eq!(DateSelection::default().as_str(), "cloud");
+    }
+
+    #[test]
+    fn grid_epsg_follows_the_bbox_centre_then_the_majority() {
+        // Vatnajökull: centre 16.35° W is zone 28.
+        let bb = BBox::new(-16.8197, 63.9691, -15.8803, 64.2309);
+        assert_eq!(pick_grid_epsg(&[32627, 32628, 32628], &bb), Some(32628));
+        // Listing order must not matter.
+        assert_eq!(pick_grid_epsg(&[32627, 32627, 32628], &bb), Some(32628));
+        // Centre zone absent → majority; tie → lowest EPSG.
+        assert_eq!(pick_grid_epsg(&[32627, 32627, 32629], &bb), Some(32627));
+        assert_eq!(pick_grid_epsg(&[32629, 32627], &bb), Some(32627));
+        // Southern hemisphere.
+        let chile = BBox::new(-71.0, -33.6, -70.4, -33.2);
+        assert_eq!(pick_grid_epsg(&[32719, 32718], &chile), Some(32719));
+        assert_eq!(pick_grid_epsg(&[], &bb), None);
     }
 
     #[test]

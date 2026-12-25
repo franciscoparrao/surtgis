@@ -135,17 +135,25 @@ Options:
       --max-memory <MAX_MEMORY>
           Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --datetime <DATETIME>
-          Datetime range (e.g. "2024-01-01/2024-12-31")
+          Datetime range (e.g. "2024-01-01/2024-12-31"). A date without a time stands for the whole UTC day, so the end date is inclusive and "2024-08-10" alone (or "2024-08-10/2024-08-10") is that day
       --output-dtype <OUTPUT_DTYPE>
           Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --max-scenes <MAX_SCENES>
           Maximum number of temporal scenes to composite [default: 12]
       --no-provenance
           Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
+      --date-selection <DATE_SELECTION>
+          How the scene dates are chosen among those found: "cloud" (default) ranks by the catalog's eo:cloud_cover weighted by the number of distinct tiles, at no extra cost; "local" reads the cloud mask of the candidate dates at a coarse overview and ranks by the fraction of the bbox left valid (one small read per tile per date, most accurate for a bbox much smaller than a tile); "tiles" is the rule up to 1.17.0 (most items first, blind to clouds) [default: cloud] [possible values: cloud, local, tiles]
+      --max-cloud <PERCENT>
+          Skip dates cloudier than this percentage. With --date-selection cloud/tiles it is compared with eo:cloud_cover (whole tiles); with "local", with the share of the bbox the mask rejects (cloud, shadow, no data)
+      --resolution <METERS>
+          Output pixel size in metres (default: native, 10 m for the Sentinel-2 visible bands). A coarser value reads the COG overviews instead of the full-resolution level: ~ratio² less to download. Not combinable with --align-to
+      --min-coverage <PERCENT>
+          Fail (non-zero exit) when less than this percentage of the output is valid. The files are still written
       --scl-asset <SCL_ASSET>
-          SCL asset key for cloud masking [default: scl]
+          DEPRECATED, ignored: the mask asset comes from the collection profile [default: scl]
       --scl-keep <SCL_KEEP>
-          SCL classes to keep (comma-separated, default: vegetation,soil,water,snow) [default: 4,5,6,11]
+          DEPRECATED, ignored: the collection profile keeps SCL classes 4,5,6,11 [default: 4,5,6,11]
       --align-to <ALIGN_TO>
           Align output to this raster's grid (resamples to match origin, cell size, dims)
       --naming <NAMING>

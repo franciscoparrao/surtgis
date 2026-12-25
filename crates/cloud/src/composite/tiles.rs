@@ -129,6 +129,80 @@ pub fn mosaic_tile_rasters(mut tiles: Vec<Raster<f64>>) -> Option<Raster<f64>> {
     surtgis_core::mosaic(&refs, None).ok()
 }
 
+/// Bring one decoded tile onto the CRS of the output grid.
+///
+/// `tile_epsg` is the tile's CRS as the catalog declares it (`proj:epsg`),
+/// used when the raster itself carries none. Returns the tile unchanged when
+/// it is already in `target_epsg` or when either CRS is unknown (nothing can
+/// be decided), and `Err` when a reprojection is needed but not possible
+/// (non-UTM pair) — the caller must count that as a failed tile rather than
+/// mosaic a raster whose coordinates mean something else.
+///
+/// `categorical` selects nearest-neighbour (masks) instead of bilinear.
+pub fn tile_to_grid_crs(
+    mut tile: Raster<f64>,
+    tile_epsg: Option<u32>,
+    target_epsg: Option<u32>,
+    categorical: bool,
+) -> std::result::Result<Raster<f64>, String> {
+    let src = tile.crs().and_then(|c| c.epsg()).or(tile_epsg);
+    let (Some(src), Some(dst)) = (src, target_epsg) else {
+        return Ok(tile);
+    };
+    if tile.crs().and_then(|c| c.epsg()).is_none() {
+        tile.set_crs(Some(surtgis_core::CRS::from_epsg(src)));
+    }
+    if src == dst {
+        return Ok(tile);
+    }
+    crate::reproject::reproject_raster_utm_with(&tile, src, dst, categorical).ok_or_else(|| {
+        format!("cannot reproject tile from EPSG:{src} to the output grid CRS EPSG:{dst}")
+    })
+}
+
+/// Mosaic the tiles of one scene on the output grid's CRS.
+///
+/// This is the cross-zone-safe replacement of [`mosaic_tile_rasters`] inside
+/// the engine. That function unified a strip's tiles to the CRS of *the
+/// first tile that happened to intersect the strip*; where that tile lived
+/// in a neighbouring UTM zone, the mosaic was built hundreds of kilometres
+/// away from the output grid and the whole strip came out empty, with exit
+/// code 0 (Vatnajökull, 2026-12: zones 27 and 28, rows 0-2047 lost). A
+/// single cross-zone tile was not reprojected at all.
+///
+/// Every tile is first brought to `target_epsg` with [`tile_to_grid_crs`].
+/// Returns the mosaic (`None` when there is nothing to mosaic) and the
+/// messages of the tiles that had to be dropped — reprojection impossible or
+/// mosaic rejected — so the caller can report them instead of losing them.
+pub fn mosaic_tiles_on_grid_crs(
+    tiles: Vec<(Raster<f64>, Option<u32>)>,
+    target_epsg: Option<u32>,
+    categorical: bool,
+) -> (Option<Raster<f64>>, Vec<String>) {
+    let mut problems = Vec::new();
+    let mut ready: Vec<Raster<f64>> = Vec::with_capacity(tiles.len());
+    for (tile, epsg) in tiles {
+        match tile_to_grid_crs(tile, epsg, target_epsg, categorical) {
+            Ok(t) => ready.push(t),
+            Err(msg) => problems.push(msg),
+        }
+    }
+    if ready.is_empty() {
+        return (None, problems);
+    }
+    if ready.len() == 1 {
+        return (ready.pop(), problems);
+    }
+    let refs: Vec<&Raster<f64>> = ready.iter().collect();
+    match surtgis_core::mosaic(&refs, None) {
+        Ok(m) => (Some(m), problems),
+        Err(e) => {
+            problems.push(format!("mosaic of {} tiles failed: {e}", ready.len()));
+            (None, problems)
+        }
+    }
+}
+
 /// Stable cache key (hex) for a COG tile read: hashes the URL with its
 /// query string stripped (SAS tokens change on every signing, the object
 /// doesn't) together with the requested bbox (same COG, different strip =

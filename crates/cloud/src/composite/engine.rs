@@ -20,19 +20,24 @@
 //! [`CompositeProgress::strip_finished`] hook, since a library must not pin
 //! a global allocator.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use ndarray::Array2;
 use surtgis_core::{CRS, GeoTransform, Raster};
 
 use super::budget::MemoryBudget;
-use super::plan::{StripPlan, StripPlanInput, plan_strips, strip_bounds};
+use super::plan::{
+    DateCandidate, DateSelection, StripPlan, StripPlanInput, pick_grid_epsg, plan_strips,
+    select_dates, strip_bounds,
+};
 use super::reduce::composite_scene_strips;
 use super::spec::{CompositeSpec, OutputGrid};
 use super::tiles::{
-    TileOutcome, classify_benign_tile_error, cog_cache_key, mosaic_tile_rasters,
-    overview_for_target_resolution, reproject_bbox_between_crs, retry_jitter_ms,
+    TileOutcome, classify_benign_tile_error, cog_cache_key, mosaic_tiles_on_grid_crs,
+    overview_for_target_resolution, reproject_bbox_between_crs, retry_jitter_ms, tile_to_grid_crs,
 };
 use crate::blocking::{CogReaderBlocking, StacClientBlocking};
 use crate::stac_models::StacItem;
@@ -102,8 +107,22 @@ pub trait CompositeProgress {
     /// A strip finished, after its mask cache was dropped. The caller may
     /// reclaim allocator pages here (e.g. `mi_collect`).
     fn strip_finished(&mut self, idx: usize, num: usize) {}
-    /// How many scenes contributed data to a band (first/last strip only).
-    fn band_contribution(&mut self, band_idx: usize, contributed: usize, total: usize) {}
+    /// The scene dates were chosen: the effective `method` (it may differ
+    /// from the requested one — see `note`), the chosen dates in rank order
+    /// with their cloud measures, and how many dates competed.
+    fn dates_selected(
+        &mut self,
+        method: DateSelection,
+        chosen: &[DateCandidate],
+        candidates: usize,
+        note: Option<&str>,
+    ) {
+    }
+    /// A strip is complete: tiles asked/read/failed, scenes that contributed
+    /// and valid cells per band. Called for **every** strip (the
+    /// `band_contribution` hook it replaces only fired for the first one,
+    /// which is how four empty strips went unnoticed).
+    fn strip_stats(&mut self, stats: &StripStats) {}
     /// A RAM-diagnostic checkpoint with a preformatted label.
     fn ram_checkpoint(&mut self, label: &str) {}
     /// A tile download failed after retries.
@@ -126,6 +145,72 @@ pub trait CompositeProgress {
 pub struct NoProgress;
 impl CompositeProgress for NoProgress {}
 
+/// What happened in one strip of the output grid.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StripStats {
+    /// 0-based strip index.
+    pub index: usize,
+    /// Number of strips.
+    pub of: usize,
+    /// First output row (inclusive).
+    pub row_start: usize,
+    /// One past the last output row.
+    pub row_end: usize,
+    /// Cells in the strip (`rows × cols`), per band.
+    pub cells: usize,
+    /// Scenes (dates) being composited.
+    pub scenes: usize,
+    /// Per band: scenes that contributed at least one valid cell.
+    pub scenes_contributing: Vec<usize>,
+    /// Per band: valid (finite) cells of the composited strip, gap fill
+    /// included.
+    pub valid_cells: Vec<usize>,
+    /// Tile reads requested (mask and data assets, all scenes and bands).
+    pub tiles_requested: usize,
+    /// Tile reads that returned data.
+    pub tiles_read: usize,
+    /// Tile reads that fell outside the strip or hit a 404 (benign).
+    pub tiles_outside: usize,
+    /// Tile reads that failed after retries, plus tiles that could not be
+    /// brought onto the output grid.
+    pub tiles_failed: usize,
+}
+
+impl StripStats {
+    /// Valid fraction (0–1) of the strip over all bands.
+    pub fn valid_fraction(&self) -> f64 {
+        let total = self.cells * self.valid_cells.len();
+        if total == 0 {
+            return 0.0;
+        }
+        self.valid_cells.iter().sum::<usize>() as f64 / total as f64
+    }
+
+    /// `true` when some band has no valid cell at all in this strip.
+    pub fn is_empty(&self) -> bool {
+        self.cells > 0 && self.valid_cells.contains(&0)
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct TileTally {
+    requested: usize,
+    read: usize,
+    outside: usize,
+    failed: usize,
+}
+
+impl TileTally {
+    fn count<T>(&mut self, outcome: &TileOutcome<T>) {
+        self.requested += 1;
+        match outcome {
+            TileOutcome::Data(_) => self.read += 1,
+            TileOutcome::OutsideOrMissing => self.outside += 1,
+            TileOutcome::Failed(_) => self.failed += 1,
+        }
+    }
+}
+
 /// Summary returned by [`CompositeEngine::run`].
 #[derive(Debug, Clone)]
 pub struct CompositeReport {
@@ -141,12 +226,71 @@ pub struct CompositeReport {
     pub last_error: Option<String>,
     /// The output grid the composite was written onto.
     pub grid: OutputGrid,
+    /// The dates composited, in rank order, with their cloud measures.
+    pub dates: Vec<DateCandidate>,
+    /// The date-selection rule that was actually applied.
+    pub date_selection: DateSelection,
+    /// Per-strip statistics, in strip order.
+    pub strips: Vec<StripStats>,
+    /// Tile reads served from a COG overview (reduced resolution).
+    pub overview_reads: usize,
+    /// Tile reads served from the full-resolution level.
+    pub full_res_reads: usize,
+}
+
+impl CompositeReport {
+    /// Valid fraction (0–1) of the whole output, over all bands.
+    pub fn valid_fraction(&self) -> f64 {
+        let total: usize = self
+            .strips
+            .iter()
+            .map(|s| s.cells * s.valid_cells.len())
+            .sum();
+        if total == 0 {
+            return 0.0;
+        }
+        let valid: usize = self
+            .strips
+            .iter()
+            .map(|s| s.valid_cells.iter().sum::<usize>())
+            .sum();
+        valid as f64 / total as f64
+    }
+
+    /// Valid fraction (0–1) of band `band_idx`.
+    pub fn band_valid_fraction(&self, band_idx: usize) -> f64 {
+        let total: usize = self.strips.iter().map(|s| s.cells).sum();
+        if total == 0 {
+            return 0.0;
+        }
+        let valid: usize = self
+            .strips
+            .iter()
+            .filter_map(|s| s.valid_cells.get(band_idx))
+            .sum();
+        valid as f64 / total as f64
+    }
+
+    /// Strips in which some band came out without a single valid cell.
+    pub fn empty_strips(&self) -> Vec<&StripStats> {
+        self.strips.iter().filter(|s| s.is_empty()).collect()
+    }
 }
 
 /// How long a SAS token is trusted before proactive re-signing.
 const TOKEN_REFRESH_THRESHOLD: Duration = Duration::from_secs(30 * 60);
 /// Strip-bbox padding (grid CRS units) for tile overlap.
 const STRIP_PAD: f64 = 100.0;
+/// Long side, in cells, of the coarse grid the local cloud measure is taken
+/// on. 192 cells over a 44 km bbox is ~230 m: an 8× overview of the 20 m SCL.
+const SCORE_GRID_PX: usize = 192;
+/// The local measure is taken on at most `max(LOCAL_POOL_FACTOR ×
+/// max_scenes, LOCAL_POOL_MIN)` dates (the best by metadata), so a
+/// year-long search does not read thousands of masks.
+const LOCAL_POOL_FACTOR: usize = 4;
+const LOCAL_POOL_MIN: usize = 24;
+/// Decode budget of the mask reads of the local cloud measure.
+const SCORE_DECODE_BYTES: usize = 256 * 1024 * 1024;
 
 /// Per-tile resolved+signed asset references for one STAC item.
 struct TileRef {
@@ -174,6 +318,8 @@ pub struct CompositeEngine {
     client: StacClientBlocking,
     runtime: tokio::runtime::Runtime,
     harmonize: bool,
+    overview_reads: Arc<AtomicUsize>,
+    full_res_reads: Arc<AtomicUsize>,
 }
 
 /// Sentinel-2 L2A radiometric offset, in DN, that puts a tile on the
@@ -249,6 +395,8 @@ impl CompositeEngine {
             client,
             runtime,
             harmonize: true,
+            overview_reads: Arc::new(AtomicUsize::new(0)),
+            full_res_reads: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -271,23 +419,27 @@ impl CompositeEngine {
         sink: &mut dyn StripSink,
         progress: &mut dyn CompositeProgress,
     ) -> Result<CompositeReport> {
-        let (dates, grouped) = self.search_dates(progress)?;
+        let grouped = self.search_items()?;
+        let n_items: usize = grouped.values().map(|v| v.len()).sum();
+        let (chosen, method) = self.choose_dates(&grouped, resolver, mask, progress)?;
+        progress.search_done(n_items, grouped.len(), chosen.len());
+        let dates: Vec<String> = chosen.iter().map(|c| c.date.clone()).collect();
         let mut scenes = self.resolve_scenes(&dates, &grouped, resolver, progress)?;
         let grid = self.determine_grid(&scenes)?;
         progress.grid_ready(&grid, scenes.len());
         sink.begin(&grid)?;
 
-        let report = self.run_strips(&mut scenes, &grid, mask, sink, progress)?;
+        // Only the composite's own reads count (not the date-ranking ones).
+        self.overview_reads.store(0, Ordering::Relaxed);
+        self.full_res_reads.store(0, Ordering::Relaxed);
+        let mut report = self.run_strips(&mut scenes, &grid, mask, sink, progress)?;
+        report.dates = chosen;
+        report.date_selection = method;
         Ok(report)
     }
 
-    /// STAC search + coverage-based date selection. Returns the chosen dates
-    /// and the searched items grouped by date (for resolution).
-    #[allow(clippy::type_complexity)]
-    fn search_dates(
-        &self,
-        progress: &mut dyn CompositeProgress,
-    ) -> Result<(Vec<String>, BTreeMap<String, Vec<StacItem>>)> {
+    /// STAC search; returns the items grouped by acquisition date.
+    fn search_items(&self) -> Result<BTreeMap<String, Vec<StacItem>>> {
         let cat = StacCatalog::from_str_or_url(&self.spec.catalog);
         let bb = &self.spec.bbox_wgs84;
         let est = super::plan::estimate_search_limit(bb, self.spec.max_scenes);
@@ -302,24 +454,187 @@ impl CompositeEngine {
                 "no items found matching the search criteria".into(),
             ));
         }
+        Ok(group_items_by_date(items))
+    }
 
-        let mut by_date: BTreeMap<String, usize> = BTreeMap::new();
-        for item in &items {
-            let date = item
-                .properties
-                .datetime
-                .as_deref()
-                .unwrap_or("")
-                .get(..10)
-                .unwrap_or("unknown")
-                .to_string();
-            *by_date.entry(date).or_default() += 1;
+    /// Choose the scene dates under `spec.date_selection` / `spec.max_cloud`.
+    /// Returns the chosen dates (rank order) and the rule actually applied,
+    /// which differs from the requested one when the collection lacks what
+    /// that rule needs (no `eo:cloud_cover`, no mask asset).
+    fn choose_dates(
+        &self,
+        grouped: &BTreeMap<String, Vec<StacItem>>,
+        resolver: &dyn AssetResolver,
+        mask: &dyn MaskApplier,
+        progress: &mut dyn CompositeProgress,
+    ) -> Result<(Vec<DateCandidate>, DateSelection)> {
+        let mut cands = date_candidates(grouped);
+        let n_candidates = cands.len();
+        let has_cloud = cands.iter().any(|c| c.cloud_cover.is_some());
+        let mut method = self.spec.date_selection;
+        let mut note: Option<String> = None;
+
+        if method == DateSelection::LocalClear {
+            if self.spec.mask_key.is_none() {
+                method = DateSelection::CloudCover;
+                note = Some("no cloud-mask asset for this collection: ranking by eo:cloud_cover instead of the local measure".into());
+            } else {
+                // Bound the cost: measure only the best dates by metadata.
+                let pool = (LOCAL_POOL_FACTOR * self.spec.max_scenes).max(LOCAL_POOL_MIN);
+                let pre = if has_cloud {
+                    DateSelection::CloudCover
+                } else {
+                    DateSelection::Tiles
+                };
+                if cands.len() > pool {
+                    note = Some(format!(
+                        "local cloud measure taken on the {pool} best of {n_candidates} dates by {}",
+                        if has_cloud {
+                            "eo:cloud_cover"
+                        } else {
+                            "tile count"
+                        }
+                    ));
+                }
+                cands = select_dates(cands, pre, pool, None);
+                let fractions =
+                    self.local_clear_fractions(&cands, grouped, resolver, mask, progress);
+                for c in &mut cands {
+                    c.clear_fraction = fractions.get(&c.date).copied();
+                }
+            }
         }
-        let dates_total = by_date.len();
-        let coverage: Vec<(String, usize)> = by_date.into_iter().collect();
-        let dates = super::plan::select_dates_by_coverage(coverage, self.spec.max_scenes);
-        progress.search_done(items.len(), dates_total, dates.len());
-        Ok((dates, group_items_by_date(items)))
+        if method == DateSelection::CloudCover && !has_cloud {
+            method = DateSelection::Tiles;
+            note =
+                Some("items carry no eo:cloud_cover: ranking dates by tile count instead".into());
+        }
+
+        let clearest = cands
+            .iter()
+            .filter_map(|c| c.cloud_percent(method).map(|p| (p, c.date.clone())))
+            .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let chosen = select_dates(cands, method, self.spec.max_scenes, self.spec.max_cloud);
+        if chosen.is_empty() {
+            let limit = self.spec.max_cloud.unwrap_or(100.0);
+            return Err(CloudError::Composite(match clearest {
+                Some((p, d)) => format!(
+                    "no date passes max_cloud = {limit:.0} %: the clearest of {n_candidates} dates is {d} with {p:.0} %"
+                ),
+                None => "no date left after date selection".to_string(),
+            }));
+        }
+        progress.dates_selected(method, &chosen, n_candidates, note.as_deref());
+        Ok((chosen, method))
+    }
+
+    /// Measure, for each candidate date, the fraction of the bbox the cloud
+    /// mask would leave valid.
+    ///
+    /// The mask asset of every item of the date is read at a coarse overview
+    /// (the scoring grid is at most [`SCORE_GRID_PX`] cells on its long
+    /// side), brought onto one CRS, and passed through the **same**
+    /// [`MaskApplier`] the composite uses, so the number is exactly "share
+    /// of the bbox this date can contribute" — nodata outside the swath
+    /// counts against it just like cloud and shadow. Dates whose masks could
+    /// not be read are absent from the result.
+    fn local_clear_fractions(
+        &self,
+        cands: &[DateCandidate],
+        grouped: &BTreeMap<String, Vec<StacItem>>,
+        resolver: &dyn AssetResolver,
+        mask: &dyn MaskApplier,
+        progress: &mut dyn CompositeProgress,
+    ) -> BTreeMap<String, f64> {
+        let mut out = BTreeMap::new();
+        let Some(mask_key) = self.spec.mask_key.as_deref() else {
+            return out;
+        };
+        let collection = &self.spec.collection;
+        let epsgs: Vec<u32> = cands
+            .iter()
+            .filter_map(|c| grouped.get(&c.date))
+            .flatten()
+            .filter_map(|i| i.epsg())
+            .collect();
+        let grid_epsg = pick_grid_epsg(&epsgs, &self.spec.bbox_wgs84);
+        let bb = match grid_epsg {
+            Some(e) if !reproject::is_wgs84(e) => {
+                reproject::reproject_bbox_to_cog(&self.spec.bbox_wgs84, e)
+            }
+            _ => self.spec.bbox_wgs84,
+        };
+        let (w, h) = (bb.max_x - bb.min_x, bb.max_y - bb.min_y);
+        if !(w > 0.0 && h > 0.0) {
+            return out;
+        }
+        let px = w.max(h) / SCORE_GRID_PX as f64;
+        let cols = ((w / px).ceil() as usize).max(1);
+        let rows = ((h / px).ceil() as usize).max(1);
+
+        let mut tasks: Vec<(String, BBox)> = Vec::new();
+        let mut task_meta: Vec<(usize, Option<u32>)> = Vec::new();
+        for (di, cand) in cands.iter().enumerate() {
+            for item in grouped.get(&cand.date).into_iter().flatten() {
+                let Some(orig) = resolver.resolve(item, mask_key) else {
+                    continue;
+                };
+                let Ok(signed) = self
+                    .client
+                    .sign_asset_href(&orig, item.collection.as_deref().unwrap_or(collection))
+                else {
+                    continue;
+                };
+                tasks.push((signed, tile_task_bbox(item.epsg(), grid_epsg, &bb)));
+                task_meta.push((di, item.epsg()));
+            }
+        }
+        let budget = MemoryBudget::new(SCORE_DECODE_BYTES);
+        let nominal =
+            super::plan::nominal_tile_bytes(&StacCatalog::from_str_or_url(&self.spec.catalog));
+        let outcomes = self.download_tiles(&tasks, &budget, nominal, false, px, progress);
+
+        let mut clear: Vec<Option<Vec<bool>>> = vec![None; cands.len()];
+        for (outcome, (di, tile_epsg)) in outcomes.into_iter().zip(task_meta) {
+            let TileOutcome::Data(raw) = outcome else {
+                continue;
+            };
+            let Ok(m) = tile_to_grid_crs(raw, tile_epsg, grid_epsg, true) else {
+                continue;
+            };
+            let (mr, mc) = m.shape();
+            let mut ones = Raster::<f64>::filled(mr, mc, 1.0);
+            ones.set_transform(*m.transform());
+            ones.set_crs(m.crs().cloned());
+            let kept = mask.apply(&ones, &m);
+            let gt = *kept.transform();
+            let (kr, kc) = kept.shape();
+            let cells = clear[di].get_or_insert_with(|| vec![false; rows * cols]);
+            for r in 0..rows {
+                let y = bb.max_y - (r as f64 + 0.5) * px;
+                let src_r = ((y - gt.origin_y) / gt.pixel_height).floor();
+                if src_r < 0.0 || src_r as usize >= kr {
+                    continue;
+                }
+                for c in 0..cols {
+                    let x = bb.min_x + (c as f64 + 0.5) * px;
+                    let src_c = ((x - gt.origin_x) / gt.pixel_width).floor();
+                    if src_c < 0.0 || src_c as usize >= kc {
+                        continue;
+                    }
+                    if kept.data()[[src_r as usize, src_c as usize]].is_finite() {
+                        cells[r * cols + c] = true;
+                    }
+                }
+            }
+        }
+        for (cand, cells) in cands.iter().zip(clear) {
+            if let Some(cells) = cells {
+                let n = cells.iter().filter(|v| **v).count();
+                out.insert(cand.date.clone(), n as f64 / cells.len() as f64);
+            }
+        }
+        out
     }
 
     /// Resolve every requested band + the mask asset for each item of each
@@ -452,30 +767,63 @@ impl CompositeEngine {
         Ok(scenes)
     }
 
-    /// Use the aligned grid if given, else probe the first COG and derive
-    /// the output grid from the AOI + native pixel size.
+    /// Use the aligned grid if given, else derive the output grid from the
+    /// AOI, the CRS chosen by [`pick_grid_epsg`] over the selected tiles, and
+    /// either `spec.resolution` or the native pixel size of a tile in that
+    /// CRS.
     fn determine_grid(&self, scenes: &[Scene]) -> Result<OutputGrid> {
         if let Some(grid) = &self.spec.align_grid {
             return Ok(grid.clone());
         }
-        let first_href = &scenes[0].tiles[0].band_hrefs[0].0;
-        let probe = CogReaderBlocking::open(first_href, CogReaderOptions::default())?;
+        let epsgs: Vec<u32> = scenes
+            .iter()
+            .flat_map(|s| s.tiles.iter())
+            .filter_map(|t| t.epsg)
+            .collect();
+        let grid_epsg = pick_grid_epsg(&epsgs, &self.spec.bbox_wgs84).or(scenes[0].epsg);
+        // Probe a tile that lives in the grid CRS for the native pixel size.
+        let probe_tile = scenes
+            .iter()
+            .flat_map(|s| s.tiles.iter())
+            .find(|t| t.epsg == grid_epsg)
+            .unwrap_or(&scenes[0].tiles[0]);
+        let probe =
+            CogReaderBlocking::open(&probe_tile.band_hrefs[0].0, CogReaderOptions::default())?;
         let meta = probe.metadata();
 
         let bb = &self.spec.bbox_wgs84;
-        let cog_bb = match scenes[0].epsg {
+        let cog_bb = match grid_epsg {
             Some(epsg) if !reproject::is_wgs84(epsg) => reproject::reproject_bbox_to_cog(bb, epsg),
             _ => *bb,
         };
-        let pw = meta.geo_transform.pixel_width.abs();
-        let ph = meta.geo_transform.pixel_height.abs();
-        let cols = ((cog_bb.max_x - cog_bb.min_x) / pw).round() as usize;
-        let rows = ((cog_bb.max_y - cog_bb.min_y) / ph).round() as usize;
+        let (pw, ph) = match self.spec.resolution {
+            Some(res) => {
+                if !(res.is_finite() && res > 0.0) {
+                    return Err(CloudError::Composite(format!(
+                        "resolution must be a positive number, got {res}"
+                    )));
+                }
+                if grid_epsg.is_none_or(reproject::is_wgs84) {
+                    return Err(CloudError::Composite(
+                        "resolution is given in metres and needs a projected output grid; \
+                         this collection is served in geographic coordinates"
+                            .into(),
+                    ));
+                }
+                (res, res)
+            }
+            None => (
+                meta.geo_transform.pixel_width.abs(),
+                meta.geo_transform.pixel_height.abs(),
+            ),
+        };
+        let cols = (((cog_bb.max_x - cog_bb.min_x) / pw).round() as usize).max(1);
+        let rows = (((cog_bb.max_y - cog_bb.min_y) / ph).round() as usize).max(1);
         Ok(OutputGrid {
             cols,
             rows,
             transform: GeoTransform::new(cog_bb.min_x, cog_bb.max_y, pw, -ph),
-            crs: scenes[0].epsg.map(CRS::from_epsg),
+            crs: grid_epsg.map(CRS::from_epsg),
             bbox: cog_bb,
         })
     }
@@ -522,6 +870,7 @@ impl CompositeEngine {
         let mut failed_dates: HashSet<String> = HashSet::new();
         let mut last_error: Option<String> = None;
         let mut cumulative_tiles = 0usize;
+        let mut strips: Vec<StripStats> = Vec::with_capacity(num_strips);
 
         for strip_idx in 0..num_strips {
             let bounds = strip_bounds(
@@ -536,23 +885,29 @@ impl CompositeEngine {
             let tile_bb = bounds.padded_bbox;
             progress.strip_started(strip_idx, num_strips, bounds.row_start, bounds.row_end);
             let strip_ref = bounds.reference_raster(&grid.transform, out_cols);
+            let mut tally = TileTally::default();
+            let mut strip_valid = vec![0usize; n_bands];
+            let mut strip_contrib = vec![0usize; n_bands];
 
             // --- Phase A: mosaicked cloud masks, one per scene ---
             let mut scene_masks: Vec<Option<Raster<f64>>> = Vec::with_capacity(n_scenes);
             let mut phase_a_tiles = 0usize;
             for scene in scenes.iter_mut() {
                 self.refresh_tokens_if_stale(scene);
-                let mask_tasks: Vec<(String, BBox)> = scene
+                let (mask_tasks, mask_epsg): (Vec<(String, BBox)>, Vec<Option<u32>>) = scene
                     .tiles
                     .iter()
                     .filter(|t| !t.mask_href.is_empty())
                     .map(|t| {
                         (
-                            t.mask_href.clone(),
-                            tile_task_bbox(t.epsg, out_epsg, &tile_bb),
+                            (
+                                t.mask_href.clone(),
+                                tile_task_bbox(t.epsg, out_epsg, &tile_bb),
+                            ),
+                            t.epsg,
                         )
                     })
-                    .collect();
+                    .unzip();
                 let outcomes = self.download_tiles(
                     &mask_tasks,
                     &decode_budget,
@@ -564,9 +919,10 @@ impl CompositeEngine {
                 phase_a_tiles += mask_tasks.len();
                 cumulative_tiles += mask_tasks.len();
                 let mut mask_tiles = Vec::with_capacity(outcomes.len());
-                for outcome in outcomes {
+                for (outcome, epsg) in outcomes.into_iter().zip(mask_epsg) {
+                    tally.count(&outcome);
                     match outcome {
-                        TileOutcome::Data(r) => mask_tiles.push(r),
+                        TileOutcome::Data(r) => mask_tiles.push((r, epsg)),
                         TileOutcome::Failed(msg) => {
                             failed_tiles += 1;
                             failed_dates.insert(scene.date.clone());
@@ -575,7 +931,17 @@ impl CompositeEngine {
                         TileOutcome::OutsideOrMissing => {}
                     }
                 }
-                scene_masks.push(mosaic_tile_rasters(mask_tiles));
+                // Masks are categorical: nearest neighbour across zones.
+                let (mask_mosaic, problems) =
+                    mosaic_tiles_on_grid_crs(mask_tiles, out_epsg, /* categorical */ true);
+                for msg in problems {
+                    progress.tile_failed(&msg);
+                    failed_tiles += 1;
+                    tally.failed += 1;
+                    failed_dates.insert(scene.date.clone());
+                    last_error = Some(msg);
+                }
+                scene_masks.push(mask_mosaic);
             }
             progress.ram_checkpoint(&format!(
                 "strip {}/{} phase A masks loaded (phase_a_tiles={}, cumulative={})",
@@ -599,6 +965,7 @@ impl CompositeEngine {
                     let mut all_tasks: Vec<(String, BBox)> = Vec::new();
                     let mut task_band_local: Vec<usize> = Vec::new();
                     let mut task_offset: Vec<f64> = Vec::new();
+                    let mut task_epsg: Vec<Option<u32>> = Vec::new();
                     for (bi_local, &bi) in chunk_bands.iter().enumerate() {
                         for tile in &scene.tiles {
                             let Some((signed, _)) = tile.band_hrefs.get(bi) else {
@@ -613,6 +980,7 @@ impl CompositeEngine {
                             ));
                             task_band_local.push(bi_local);
                             task_offset.push(tile.dn_offset);
+                            task_epsg.push(tile.epsg);
                         }
                     }
 
@@ -626,16 +994,18 @@ impl CompositeEngine {
                     );
                     cumulative_tiles += all_tasks.len();
 
-                    let mut per_band: Vec<Vec<Raster<f64>>> =
+                    let mut per_band: Vec<Vec<(Raster<f64>, Option<u32>)>> =
                         (0..chunk_k).map(|_| Vec::new()).collect();
-                    for ((outcome, &bi_local), &off) in all_rasters
+                    for (((outcome, &bi_local), &off), &epsg) in all_rasters
                         .into_iter()
                         .zip(task_band_local.iter())
                         .zip(task_offset.iter())
+                        .zip(task_epsg.iter())
                     {
+                        tally.count(&outcome);
                         match outcome {
                             TileOutcome::Data(r) => {
-                                per_band[bi_local].push(apply_dn_offset(r, off))
+                                per_band[bi_local].push((apply_dn_offset(r, off), epsg))
                             }
                             TileOutcome::Failed(msg) => {
                                 failed_tiles += 1;
@@ -650,7 +1020,22 @@ impl CompositeEngine {
                         if data_tiles.is_empty() {
                             continue;
                         }
-                        let Some(data_m) = mosaic_tile_rasters(data_tiles) else {
+                        // Bring every tile onto the output grid's CRS before
+                        // mosaicking: `resample_to_grid` below only compares
+                        // coordinates, so a mosaic left in a neighbouring
+                        // UTM zone would land beside the grid and the strip
+                        // would come out empty.
+                        let (data_mosaic, problems) = mosaic_tiles_on_grid_crs(
+                            data_tiles, out_epsg, /* categorical */ false,
+                        );
+                        for msg in problems {
+                            progress.tile_failed(&msg);
+                            failed_tiles += 1;
+                            tally.failed += 1;
+                            failed_dates.insert(scene.date.clone());
+                            last_error = Some(msg);
+                        }
+                        let Some(data_m) = data_mosaic else {
                             continue;
                         };
                         let clean = match &scene_masks[si] {
@@ -671,10 +1056,9 @@ impl CompositeEngine {
 
                 for (bi_local, &bi) in chunk_bands.iter().enumerate() {
                     let scene_strips = std::mem::take(&mut chunk_scene_strips[bi_local]);
-                    if strip_idx == 0 {
-                        progress.band_contribution(bi, scene_strips.len(), n_scenes);
-                    }
+                    strip_contrib[bi] = scene_strips.len();
                     let strip_out = composite_scene_strips(&scene_strips, actual_rows, out_cols);
+                    strip_valid[bi] = strip_out.iter().filter(|v| v.is_finite()).count();
                     sink.accept(bi, bounds.row_start, strip_out)?;
                 }
 
@@ -691,6 +1075,22 @@ impl CompositeEngine {
 
             drop(scene_masks);
             progress.strip_finished(strip_idx, num_strips);
+            let stats = StripStats {
+                index: strip_idx,
+                of: num_strips,
+                row_start: bounds.row_start,
+                row_end: bounds.row_end,
+                cells: actual_rows * out_cols,
+                scenes: n_scenes,
+                scenes_contributing: strip_contrib,
+                valid_cells: strip_valid,
+                tiles_requested: tally.requested,
+                tiles_read: tally.read,
+                tiles_outside: tally.outside,
+                tiles_failed: tally.failed,
+            };
+            progress.strip_stats(&stats);
+            strips.push(stats);
 
             if spec.max_tile_failures > 0 && failed_tiles > spec.max_tile_failures {
                 return Err(CloudError::Composite(format!(
@@ -712,6 +1112,11 @@ impl CompositeEngine {
             failed_dates: failed_dates.len(),
             last_error,
             grid: grid.clone(),
+            dates: Vec::new(),
+            date_selection: spec.date_selection,
+            strips,
+            overview_reads: self.overview_reads.load(Ordering::Relaxed),
+            full_res_reads: self.full_res_reads.load(Ordering::Relaxed),
         })
     }
 
@@ -801,6 +1206,8 @@ impl CompositeEngine {
                     let href_cache = href.clone();
                     let task_salt = idx as u64;
                     let budget = budget.clone();
+                    let (n_overview, n_full) =
+                        (self.overview_reads.clone(), self.full_res_reads.clone());
                     handles.push((
                         idx,
                         tokio::spawn(async move {
@@ -850,6 +1257,11 @@ impl CompositeEngine {
                                 let _permit = budget.acquire(read_bytes).await;
                                 match reader.read_bbox::<f64>(&bb, overview).await {
                                     Ok(mut r) => {
+                                        if overview.is_some() {
+                                            n_overview.fetch_add(1, Ordering::Relaxed);
+                                        } else {
+                                            n_full.fetch_add(1, Ordering::Relaxed);
+                                        }
                                         if zero_nan {
                                             for val in r.data_mut().iter_mut() {
                                                 if *val == nodata_val || *val == 0.0 {
@@ -908,6 +1320,62 @@ fn group_items_by_date(items: Vec<StacItem>) -> BTreeMap<String, Vec<StacItem>> 
         by_date.entry(date).or_default().push(item);
     }
     by_date
+}
+
+/// Key that identifies the *tile* an item belongs to, so two items of the
+/// same tile on the same day (reprocessings, split datatakes) count once.
+fn tile_key(item: &StacItem) -> String {
+    let extra = &item.properties.extra;
+    for k in ["grid:code", "s2:mgrs_tile", "mgrs:grid_square"] {
+        if let Some(v) = extra.get(k).and_then(|v| v.as_str()) {
+            if k == "mgrs:grid_square" {
+                let zone = extra.get("mgrs:utm_zone").map(|z| z.to_string());
+                let band = extra.get("mgrs:latitude_band").and_then(|b| b.as_str());
+                return format!("{}{}{v}", zone.unwrap_or_default(), band.unwrap_or(""));
+            }
+            return v.to_string();
+        }
+    }
+    if let (Some(p), Some(r)) = (extra.get("landsat:wrs_path"), extra.get("landsat:wrs_row")) {
+        return format!("wrs-{p}-{r}");
+    }
+    item.id.clone()
+}
+
+/// Summarise the searched items per date for date selection: item count,
+/// distinct tiles and the mean `eo:cloud_cover` over the distinct tiles
+/// (items of the same tile are averaged first).
+fn date_candidates(grouped: &BTreeMap<String, Vec<StacItem>>) -> Vec<DateCandidate> {
+    grouped
+        .iter()
+        .map(|(date, items)| {
+            let mut per_tile: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+            let mut keys: BTreeSet<String> = BTreeSet::new();
+            for item in items {
+                let key = tile_key(item);
+                if let Some(cc) = item.properties.eo_cloud_cover {
+                    per_tile.entry(key.clone()).or_default().push(cc);
+                }
+                keys.insert(key);
+            }
+            let cloud_cover = if per_tile.is_empty() {
+                None
+            } else {
+                let means: Vec<f64> = per_tile
+                    .values()
+                    .map(|v| v.iter().sum::<f64>() / v.len() as f64)
+                    .collect();
+                Some(means.iter().sum::<f64>() / means.len() as f64)
+            };
+            DateCandidate {
+                date: date.clone(),
+                items: items.len(),
+                tiles: keys.len(),
+                cloud_cover,
+                clear_fraction: None,
+            }
+        })
+        .collect()
 }
 
 /// Translate the output-grid strip bbox into a tile's CRS when it lives in a

@@ -26,8 +26,9 @@ mod resolver;
 mod spec;
 
 pub use plan::{
-    BudgetBreakdown, SearchEstimate, StripBounds, StripPlan, StripPlanInput, estimate_search_limit,
-    nominal_tile_bytes, plan_strips, select_dates_by_coverage, strip_bounds,
+    BudgetBreakdown, DateCandidate, DateSelection, SearchEstimate, StripBounds, StripPlan,
+    StripPlanInput, estimate_search_limit, nominal_tile_bytes, pick_grid_epsg, plan_strips,
+    select_dates, select_dates_by_coverage, strip_bounds,
 };
 pub use reduce::{
     GAP_FILL_PASSES, composite_scene_strips, coverage_order, fill_from_scenes_by_coverage,
@@ -35,7 +36,8 @@ pub use reduce::{
 };
 pub use tiles::{
     TileOutcome, classify_benign_tile_error, cog_cache_key, mosaic_tile_rasters,
-    overview_for_target_resolution, reproject_bbox_between_crs, retry_jitter_ms, unify_tile_crs,
+    mosaic_tiles_on_grid_crs, overview_for_target_resolution, reproject_bbox_between_crs,
+    retry_jitter_ms, tile_to_grid_crs, unify_tile_crs,
 };
 
 #[cfg(feature = "native")]
@@ -43,7 +45,7 @@ pub use budget::{BudgetPermit, MemoryBudget, TrackedRaster, raster_bytes};
 #[cfg(feature = "native")]
 pub use engine::{
     AssetResolver, CompositeEngine, CompositeProgress, CompositeReport, MaskApplier, NoProgress,
-    StripSink, s2_boa_offset_dn,
+    StripSink, StripStats, s2_boa_offset_dn,
 };
 #[cfg(feature = "native")]
 pub use resolver::DefaultAssetResolver;
