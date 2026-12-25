@@ -54,6 +54,13 @@ permissions:
   contents: read
   id-token: write   # required for PyPI Trusted Publishing
 
+env:
+  # Pinned: maturin 1.17.0 (2026-12) puts its own --out directory into the
+  # sdist when it lies inside the project, and the archive grows until the
+  # disk fills (v1.17.0 sdist job: "No space left on device"). Raise
+  # deliberately after checking `maturin sdist` on a release candidate.
+  MATURIN_VERSION: "v1.16.0"
+
 jobs:
   linux:
     name: Linux ${{ matrix.target }}
@@ -80,6 +87,7 @@ jobs:
       - name: Build wheels (manylinux)
         uses: PyO3/maturin-action@v1
         with:
+          maturin-version: ${{ env.MATURIN_VERSION }}
           target: ${{ matrix.target }}
           manylinux: auto
           args: --release --out dist
@@ -89,6 +97,7 @@ jobs:
       - name: Build wheels (musllinux)
         uses: PyO3/maturin-action@v1
         with:
+          maturin-version: ${{ env.MATURIN_VERSION }}
           target: ${{ matrix.target }}
           manylinux: musllinux_1_2
           args: --release --out dist
@@ -120,6 +129,7 @@ jobs:
       - name: Build wheels
         uses: PyO3/maturin-action@v1
         with:
+          maturin-version: ${{ env.MATURIN_VERSION }}
           target: ${{ matrix.target }}
           args: --release --out dist
           sccache: true
@@ -147,6 +157,7 @@ jobs:
       - name: Build wheels
         uses: PyO3/maturin-action@v1
         with:
+          maturin-version: ${{ env.MATURIN_VERSION }}
           target: x64
           args: --release --out dist
           sccache: true
@@ -169,14 +180,17 @@ jobs:
       - name: Build sdist
         uses: PyO3/maturin-action@v1
         with:
+          maturin-version: ${{ env.MATURIN_VERSION }}
           command: sdist
-          args: --out dist
+          # Outside the project directory, so no maturin version can pack
+          # the output into itself.
+          args: --out ${{ runner.temp }}/sdist
           working-directory: crates/python
 
       - uses: actions/upload-artifact@v4
         with:
           name: sdist
-          path: crates/python/dist/*.tar.gz
+          path: ${{ runner.temp }}/sdist/*.tar.gz
           if-no-files-found: error
 
   publish:

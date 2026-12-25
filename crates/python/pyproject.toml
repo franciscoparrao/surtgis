@@ -49,3 +49,6 @@ module-name = "surtgis"
 # them next to the compiled extension). Regenerate surtgis.pyi with
 # gen_stubs.py after changing a #[pyfunction] signature.
 include = ["py.typed", "surtgis.pyi"]
+# Never pack build output into the sdist (maturin 1.17.0 did, when --out
+# pointed inside the project).
+exclude = ["dist/**"]

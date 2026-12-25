@@ -65,3 +65,6 @@ benchmarks/results/gfm_prep/run_*/
 
 # wasm-pack distributables (built on demand, attached to GitHub releases)
 crates/wasm/*.tgz
+
+# maturin build output
+crates/python/dist/
