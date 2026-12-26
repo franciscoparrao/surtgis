@@ -2,12 +2,24 @@
 ## Cross-UTM STAC Composite (Fixed, unreleased — after 1.17.0)
 
 **Status:** Fixed and covered by offline tests. Verified on Vatnajökull
-(zones 27/28). **Not re-run on the original Huasco / Copiapó cases
-(zones 19/20)**: re-run them before relying on it there.
+(zones 27/28): with the 44 km frame centred at −16.35, 64.10 (tiles 27VXL,
+27WXM, 28VDR, 28WDS; red, green, blue; 6 dates of 2026-07-01/2026-09-15)
+the output is 99.98 % valid, no empty row, 0 failed tiles.
+
+**Huasco / Copiapó were not cross-zone cases.** The old diagnosis
+("zones 19S/20S") is wrong: Earth Search lists only EPSG:32719 tiles over
+both basins (Huasco 6 tiles, 19JBH–19JDJ; Copiapó 12 tiles, 19JBJ–19JEL);
+zone-20 tiles end near 66° W. The original bboxes and dates were not kept,
+so the cases were re-run on reconstructed frames (whole-basin rectangles,
+`red`, `--resolution 30`, 9 dates of 2026-01-01/2026-03-31, after 1.17.0):
+Huasco `-71.35,-29.65,-69.75,-28.35` and Copiapó
+`-70.95,-28.65,-68.30,-26.85` both came out 100 % valid with 9/9 scenes in
+every strip and 0 failed tiles. The 16.5 % of the old report had another
+cause, not identified; the cross-UTM fix does not explain it.
 
 **Problem:** A composite whose bbox is covered by tiles of two UTM zones
 lost whole strips (30.9 % valid over Vatnajökull, rows 0–2047 empty, exit
-code 0, "0 / 6 scenes contributed data"), or most dates (Huasco: 16.5 %).
+code 0, "0 / 6 scenes contributed data").
 
 **Root cause:** `mosaic_tile_rasters` unified the tiles of a strip to the
 CRS of *the first tile that intersected that strip*, not to the output
