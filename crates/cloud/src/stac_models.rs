@@ -35,23 +35,44 @@ pub struct StacSearchParams {
     pub token: Option<String>,
 }
 
-/// Normalise a datetime string to RFC 3339.
+/// Normalise a datetime string to RFC 3339, treating a bare date as the
+/// **whole UTC day**.
 ///
-/// `"2024-06-01"` → `"2024-06-01T00:00:00Z"`
-/// `"2024-06-01/2024-06-30"` → `"2024-06-01T00:00:00Z/2024-06-30T00:00:00Z"`
-/// Already-qualified strings (containing `T`) are left unchanged.
-fn normalise_datetime(dt: &str) -> String {
-    dt.split('/')
-        .map(|part| {
-            let trimmed = part.trim();
-            if trimmed.contains('T') {
-                trimmed.to_string()
+/// STAC intervals are closed on instants, so turning a bare end date into
+/// `…T00:00:00Z` (as this did up to 1.17.0) silently dropped the last day:
+/// `2026-08-10/2026-08-10` matched only items acquired at midnight sharp —
+/// i.e. none — and a lone `2026-08-10` was a single instant.
+///
+/// - `"2024-06-01"` → `"2024-06-01T00:00:00Z/2024-06-01T23:59:59Z"`
+/// - `"2024-06-01/2024-06-30"` → `"2024-06-01T00:00:00Z/2024-06-30T23:59:59Z"`
+/// - Parts that already carry a time (contain `T`) and open ends (`..` or
+///   empty) are left unchanged.
+pub fn normalise_datetime(dt: &str) -> String {
+    let is_bare = |s: &str| !s.is_empty() && s != ".." && !s.contains('T');
+    match dt.split_once('/') {
+        None => {
+            let t = dt.trim();
+            if is_bare(t) {
+                format!("{t}T00:00:00Z/{t}T23:59:59Z")
             } else {
-                format!("{}T00:00:00Z", trimmed)
+                t.to_string()
             }
-        })
-        .collect::<Vec<_>>()
-        .join("/")
+        }
+        Some((start, end)) => {
+            let (start, end) = (start.trim(), end.trim());
+            let start = if is_bare(start) {
+                format!("{start}T00:00:00Z")
+            } else {
+                start.to_string()
+            };
+            let end = if is_bare(end) {
+                format!("{end}T23:59:59Z")
+            } else {
+                end.to_string()
+            };
+            format!("{start}/{end}")
+        }
+    }
 }
 
 impl StacSearchParams {
@@ -74,8 +95,10 @@ impl StacSearchParams {
 
     /// Set datetime or datetime range (e.g. `"2024-06-01/2024-06-30"`).
     ///
-    /// Bare dates (`YYYY-MM-DD`) are normalised to RFC 3339 (`…T00:00:00Z`)
-    /// so that strict STAC APIs (Earth Search) accept them.
+    /// Bare dates (`YYYY-MM-DD`) are normalised to RFC 3339 so that strict
+    /// STAC APIs (Earth Search) accept them, and stand for the whole UTC day:
+    /// a bare end date is inclusive, and a lone bare date is that day (see
+    /// [`normalise_datetime`]).
     pub fn datetime(mut self, dt: &str) -> Self {
         self.datetime = Some(normalise_datetime(dt));
         self
@@ -540,11 +563,47 @@ mod tests {
         );
         assert_eq!(
             json["datetime"],
-            "2024-06-01T00:00:00Z/2024-06-30T00:00:00Z"
+            "2024-06-01T00:00:00Z/2024-06-30T23:59:59Z"
         );
         assert_eq!(json["collections"], serde_json::json!(["sentinel-2-l2a"]));
         assert_eq!(json["limit"], 5);
         assert!(json.get("token").is_none());
+    }
+
+    /// Regression (1.17.0): `--datetime 2026-08-10/2026-08-10` and
+    /// `--datetime 2026-08-10` both collapsed to the instant 00:00:00Z and
+    /// found nothing, although the day had scenes.
+    #[test]
+    fn bare_dates_cover_the_whole_day() {
+        assert_eq!(
+            normalise_datetime("2026-08-10/2026-08-10"),
+            "2026-08-10T00:00:00Z/2026-08-10T23:59:59Z"
+        );
+        assert_eq!(
+            normalise_datetime("2026-08-10"),
+            "2026-08-10T00:00:00Z/2026-08-10T23:59:59Z"
+        );
+        // Explicit instants and open ends are the caller's business.
+        assert_eq!(
+            normalise_datetime("2026-08-10T12:00:00Z"),
+            "2026-08-10T12:00:00Z"
+        );
+        assert_eq!(
+            normalise_datetime("2026-08-10T00:00:00Z/2026-08-11T00:00:00Z"),
+            "2026-08-10T00:00:00Z/2026-08-11T00:00:00Z"
+        );
+        assert_eq!(
+            normalise_datetime("2026-08-10/.."),
+            "2026-08-10T00:00:00Z/.."
+        );
+        assert_eq!(
+            normalise_datetime("../2026-08-10"),
+            "../2026-08-10T23:59:59Z"
+        );
+        assert_eq!(
+            normalise_datetime(" 2026-08-01 / 2026-08-10T06:00:00Z "),
+            "2026-08-01T00:00:00Z/2026-08-10T06:00:00Z"
+        );
     }
 
     #[test]

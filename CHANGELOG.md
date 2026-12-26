@@ -8,6 +8,83 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Fixed
+
+- `stac composite` / `stac time-series`: **whole strips came out empty,
+  with exit code 0, when the bbox is covered by tiles of two UTM zones.**
+  The tiles of each strip were unified to the CRS of the first tile that
+  intersected *that strip* instead of the output grid's, and a single
+  cross-zone tile was not reprojected at all; the mosaic then sat in the
+  neighbouring zone and `resample_to_grid`, which only compares
+  coordinates, found nothing. Every tile is now brought onto the grid CRS
+  before mosaicking (bilinear for data, nearest neighbour for the cloud
+  mask, which the old path interpolated). Vatnajökull (zones 27/28,
+  4639 × 3014 cells, same six dates): 30.9 % valid with rows 0–2047 empty
+  → 95.0 % valid, no empty strip. This is the "Cross-UTM STAC Composite"
+  entry of `docs/KNOWN_ISSUES.md`. A tile that cannot be reprojected
+  (non-UTM pair) or mosaicked is now counted and reported as a failed
+  tile instead of being dropped.
+- The output grid of a multi-zone composite no longer takes the CRS of
+  whichever tile STAC lists first: it uses the zone that contains the
+  centre of the bbox when a tile is in it, else the zone of most tiles.
+- `--datetime`: a date without a time is the whole UTC day in every
+  `stac` subcommand. `2026-08-10/2026-08-10` and a lone `2026-08-10` used
+  to become the instant `00:00:00Z` and find nothing, and the end date of
+  any range lost its last day (`…/2024-06-30` stopped at June 30 00:00).
+  Parts that carry a time, and open ends (`..`), are sent as given.
+  `stac time-series` windows still do not share a day; its last window
+  now includes the end date.
+
+### Changed
+
+- `stac composite` chooses its dates by cloud cover. The rule up to
+  1.17.0 ranked dates by number of STAC items — which also rewards
+  duplicated items of one tile — and by earliest date on ties; over
+  Vatnajökull it took six dates at 40–91 % cloud and never reached
+  2026-08-10 (2 %). New `--date-selection`:
+  `cloud` (**default**) ranks by `eo:cloud_cover` of the distinct tiles,
+  weighted by how many tiles the date has, with no extra requests;
+  `local` reads the cloud mask of the best candidate dates at a coarse
+  overview and ranks by the share of the bbox the composite's own mask
+  leaves valid (one small read per tile and date; at most
+  `max(4 × max-scenes, 24)` dates are measured); `tiles` is the old rule.
+  Collections without `eo:cloud_cover` fall back to `tiles`, and say so.
+  **Outputs of `stac composite` and `stac time-series` change** for the
+  same command line; pass `--date-selection tiles` to reproduce 1.17.0.
+- `--scl-asset` and `--scl-keep` have been ignored since the collection
+  profiles took over masking; passing a non-default value now prints a
+  warning instead of being silently dropped.
+
+### Added
+
+- `stac composite --max-cloud PERCENT`: skip dates cloudier than this
+  (`eo:cloud_cover`, or the masked share of the bbox with
+  `--date-selection local`). Fails, naming the clearest date, when no
+  date passes.
+- `stac composite --resolution METERS`: output pixel size. A coarser grid
+  reads the COG overviews instead of the full-resolution level (35 m from
+  the 10 m Sentinel-2 bands reads the 20 m overview). Vatnajökull, one
+  band, six dates, 4 cores: 105.6 s at 10 m → 32.7 s at 35 m.
+- `stac composite --min-coverage PERCENT`: non-zero exit when less of the
+  output is valid (the files are still written).
+- Coverage report at the end of `stac composite`: valid percentage in
+  total, per band and per strip, scenes contributing per strip, the grid
+  CRS and pixel size, and how many tile reads came from overviews. A
+  strip with no valid cell prints a warning. The per-strip line (tiles
+  read / outside / failed, scenes contributing) is printed for every
+  strip; "N / M scenes contributed data" used to be printed for the first
+  strip only, without saying so.
+- `surtgis-cloud` (`composite`, unstable API): `DateSelection`,
+  `DateCandidate`, `select_dates`, `pick_grid_epsg`, `StripStats`,
+  `tile_to_grid_crs`, `mosaic_tiles_on_grid_crs`,
+  `reproject_raster_utm_with`; `CompositeSpec` gains `date_selection`,
+  `max_cloud`, `resolution`; `CompositeReport` gains the chosen dates and
+  per-strip statistics; `CompositeProgress::band_contribution` is replaced
+  by `strip_stats` and `dates_selected`. `normalise_datetime` is public.
+- Offline end-to-end tests of the composite (`composite_offline.rs` in
+  `surtgis-cloud`, `stac_composite_offline.rs` in the CLI): a local STAC
+  server and synthetic COGs in UTM zones 27 and 28.
+
 ## [1.17.0] - 2026-12-22
 
 ### Added
