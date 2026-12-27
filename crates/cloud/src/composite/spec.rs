@@ -9,6 +9,7 @@
 
 use surtgis_core::{CRS, GeoTransform, Raster};
 
+use super::plan::DateSelection;
 use crate::BBox;
 
 /// The output raster grid a composite is written onto.
@@ -91,6 +92,16 @@ pub struct CompositeSpec {
     pub max_tile_failures: usize,
     /// Cache decoded COG tiles on disk between strips.
     pub use_cache: bool,
+    /// How the scene dates are chosen (default: by cloud cover).
+    pub date_selection: DateSelection,
+    /// Drop dates cloudier than this many percent (measure depends on
+    /// [`date_selection`](Self::date_selection)); `None` = no limit.
+    pub max_cloud: Option<f64>,
+    /// Output pixel size in grid-CRS units (metres for UTM). `None` keeps
+    /// the native pixel size of the first band. A coarser value makes the
+    /// engine read the COG overviews instead of the full-resolution level.
+    /// Ignored when [`align_grid`](Self::align_grid) is given.
+    pub resolution: Option<f64>,
 }
 
 impl CompositeSpec {

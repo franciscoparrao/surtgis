@@ -2691,16 +2691,43 @@ pub enum StacCommands {
         /// Data asset to composite (e.g. "red", "nir", "B04")
         #[arg(long)]
         asset: String,
-        /// Datetime range (e.g. "2024-01-01/2024-12-31")
+        /// Datetime range (e.g. "2024-01-01/2024-12-31"). A date without a
+        /// time stands for the whole UTC day, so the end date is inclusive
+        /// and "2024-08-10" alone (or "2024-08-10/2024-08-10") is that day.
         #[arg(long)]
         datetime: String,
         /// Maximum number of temporal scenes to composite
         #[arg(long, default_value = "12")]
         max_scenes: usize,
-        /// SCL asset key for cloud masking
+        /// How the scene dates are chosen among those found:
+        /// "cloud" (default) ranks by the catalog's eo:cloud_cover weighted by
+        /// the number of distinct tiles, at no extra cost; "local" reads the
+        /// cloud mask of the candidate dates at a coarse overview and ranks by
+        /// the fraction of the bbox left valid (one small read per tile per
+        /// date, most accurate for a bbox much smaller than a tile); "tiles"
+        /// is the rule up to 1.17.0 (most items first, blind to clouds).
+        #[arg(long, default_value = "cloud", value_parser = ["cloud", "local", "tiles"])]
+        date_selection: String,
+        /// Skip dates cloudier than this percentage. With --date-selection
+        /// cloud/tiles it is compared with eo:cloud_cover (whole tiles); with
+        /// "local", with the share of the bbox the mask rejects (cloud,
+        /// shadow, no data).
+        #[arg(long, value_name = "PERCENT")]
+        max_cloud: Option<f64>,
+        /// Output pixel size in metres (default: native, 10 m for the
+        /// Sentinel-2 visible bands). A coarser value reads the COG overviews
+        /// instead of the full-resolution level: ~ratio² less to download.
+        /// Not combinable with --align-to.
+        #[arg(long, value_name = "METERS", conflicts_with = "align_to")]
+        resolution: Option<f64>,
+        /// Fail (non-zero exit) when less than this percentage of the output
+        /// is valid. The files are still written.
+        #[arg(long, value_name = "PERCENT")]
+        min_coverage: Option<f64>,
+        /// DEPRECATED, ignored: the mask asset comes from the collection profile
         #[arg(long, default_value = "scl")]
         scl_asset: String,
-        /// SCL classes to keep (comma-separated, default: vegetation,soil,water,snow)
+        /// DEPRECATED, ignored: the collection profile keeps SCL classes 4,5,6,11
         #[arg(long, default_value = "4,5,6,11")]
         scl_keep: String,
         /// Align output to this raster's grid (resamples to match origin, cell size, dims)

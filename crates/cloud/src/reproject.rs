@@ -316,6 +316,21 @@ pub fn reproject_raster_utm(
     src_epsg: u32,
     dst_epsg: u32,
 ) -> Option<Raster<f64>> {
+    reproject_raster_utm_with(src, src_epsg, dst_epsg, false)
+}
+
+/// [`reproject_raster_utm`] with a choice of kernel: `nearest = true` copies
+/// the source cell under each output centre, which is what a **categorical**
+/// raster needs (a cloud mask: bilinear between classes 4 and 9 invents
+/// class 6). The output origin is snapped to the pixel lattice of the target
+/// CRS (multiples of the pixel size), so a reprojected tile lines up with
+/// the native tiles of that zone when both are mosaicked.
+pub fn reproject_raster_utm_with(
+    src: &Raster<f64>,
+    src_epsg: u32,
+    dst_epsg: u32,
+    nearest: bool,
+) -> Option<Raster<f64>> {
     if src_epsg == dst_epsg {
         return Some(src.clone());
     }
@@ -352,6 +367,12 @@ pub fn reproject_raster_utm(
 
     let px_w = gt.pixel_width.abs();
     let px_h = gt.pixel_height.abs();
+    if px_w <= 0.0 || px_h <= 0.0 || !min_e.is_finite() || !max_n.is_finite() {
+        return None;
+    }
+    // Snap outward to the target lattice.
+    let min_e = (min_e / px_w).floor() * px_w;
+    let max_n = (max_n / px_h).ceil() * px_h;
 
     let out_cols = ((max_e - min_e) / px_w).ceil() as usize;
     let out_rows = ((max_n - min_n) / px_h).ceil() as usize;
@@ -372,21 +393,46 @@ pub fn reproject_raster_utm(
     // Fill with NaN
     for r in 0..out_rows {
         for c in 0..out_cols {
-            out.set(r, c, f64::NAN);
+            let _ = out.set(r, c, f64::NAN);
         }
     }
 
     let src_data = src.data();
     let src_gt = src.transform();
 
-    // For each output pixel, find corresponding source pixel via reprojection
+    // For each output pixel, find the corresponding source position. The
+    // exact UTM→UTM transform (two trigonometric series) is evaluated every
+    // `STEP` columns of each row and interpolated linearly in between — the
+    // map is smooth enough that the error over 16 cells is far below a
+    // millimetre — which makes a full strip ~16× cheaper to reproject.
+    const STEP: usize = 16;
+    let n_knots = out_cols.div_ceil(STEP) + 1;
+    let mut knots: Vec<(f64, f64)> = Vec::with_capacity(n_knots);
     for out_r in 0..out_rows {
+        let dst_n = max_n - (out_r as f64 + 0.5) * px_h;
+        knots.clear();
+        for k in 0..n_knots {
+            let dst_e = min_e + ((k * STEP) as f64 + 0.5) * px_w;
+            knots.push(reproject_utm_to_utm(
+                dst_e, dst_n, dst_zone, dst_north, src_zone, src_north,
+            ));
+        }
         for out_c in 0..out_cols {
-            let dst_e = min_e + (out_c as f64 + 0.5) * px_w;
-            let dst_n = max_n - (out_r as f64 + 0.5) * px_h;
+            let k = out_c / STEP;
+            let t = (out_c % STEP) as f64 / STEP as f64;
+            let (e0, n0) = knots[k];
+            let (e1, n1) = knots[k + 1];
+            let src_e = e0 + (e1 - e0) * t;
+            let src_n = n0 + (n1 - n0) * t;
 
-            let (src_e, src_n) =
-                reproject_utm_to_utm(dst_e, dst_n, dst_zone, dst_north, src_zone, src_north);
+            if nearest {
+                let c = ((src_e - src_gt.origin_x) / src_gt.pixel_width).floor();
+                let r = ((src_n - src_gt.origin_y) / src_gt.pixel_height).floor();
+                if c >= 0.0 && r >= 0.0 && (c as usize) < cols && (r as usize) < rows {
+                    let _ = out.set(out_r, out_c, src_data[[r as usize, c as usize]]);
+                }
+                continue;
+            }
 
             let src_col_f = (src_e - src_gt.origin_x) / src_gt.pixel_width - 0.5;
             let src_row_f = (src_n - src_gt.origin_y) / src_gt.pixel_height - 0.5;
@@ -409,7 +455,7 @@ pub fn reproject_raster_utm(
                         + v01 * fc * (1.0 - fr)
                         + v10 * (1.0 - fc) * fr
                         + v11 * fc * fr;
-                    out.set(out_r, out_c, val);
+                    let _ = out.set(out_r, out_c, val);
                 }
             }
         }

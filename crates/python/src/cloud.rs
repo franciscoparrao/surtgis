@@ -370,6 +370,9 @@ fn composite<'py>(
         budget_gb,
         max_tile_failures,
         use_cache,
+        date_selection: Default::default(),
+        max_cloud: None,
+        resolution: None,
     };
 
     let n_bands = bands.len();

@@ -927,8 +927,12 @@ pub fn handle(action: StacCommands, compress: bool) -> Result<()> {
             asset,
             datetime,
             max_scenes,
-            scl_asset: _scl_asset, // DEPRECATED: ignored (profile determines masking)
-            scl_keep: _scl_keep,   // DEPRECATED: ignored (profile determines masking)
+            date_selection,
+            max_cloud,
+            resolution,
+            min_coverage,
+            scl_asset,
+            scl_keep,
             align_to,
             naming,
             cache,
@@ -944,6 +948,22 @@ pub fn handle(action: StacCommands, compress: bool) -> Result<()> {
             // bands; a single `--asset red` is just `n_bands == 1`. This
             // retired the separate single-band path, which had no memory budget
             // (fixed strip height, one unbounded thread per tile).
+            // The mask comes from the collection profile; say so instead of
+            // silently ignoring a value the user chose.
+            if scl_keep != "4,5,6,11" || scl_asset != "scl" {
+                eprintln!(
+                    "⚠ --scl-asset / --scl-keep are deprecated and IGNORED: the mask is set by \
+                     the collection profile (Sentinel-2: asset 'scl', classes 4,5,6,11 kept)."
+                );
+            }
+            let tuning = CompositeTuning {
+                date_selection: date_selection
+                    .parse()
+                    .map_err(|e: String| anyhow::anyhow!(e))?,
+                max_cloud,
+                resolution,
+                min_coverage,
+            };
             let assets: Vec<&str> = asset.split(',').map(|s| s.trim()).collect();
             return handle_multiband_composite(
                 &catalog,
@@ -961,6 +981,7 @@ pub fn handle(action: StacCommands, compress: bool) -> Result<()> {
                 compress,
                 max_tile_failures,
                 !no_harmonize,
+                &tuning,
             );
         }
 
@@ -1974,6 +1995,100 @@ impl surtgis_cloud::composite::MaskApplier for CliMask {
     }
 }
 
+/// Date-selection, resolution and coverage options of a composite run.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CompositeTuning {
+    pub date_selection: surtgis_cloud::composite::DateSelection,
+    pub max_cloud: Option<f64>,
+    pub resolution: Option<f64>,
+    /// Minimum valid percentage of the output; below it the command fails.
+    pub min_coverage: Option<f64>,
+}
+
+/// Ranges of consecutive strip indices, as 1-based row spans, for messages:
+/// strips 0..=3 of 512 rows → "rows 0-2048".
+fn empty_strip_spans(strips: &[&surtgis_cloud::composite::StripStats]) -> String {
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for s in strips {
+        match spans.last_mut() {
+            Some(last) if last.1 == s.row_start => last.1 = s.row_end,
+            _ => spans.push((s.row_start, s.row_end)),
+        }
+    }
+    spans
+        .iter()
+        .map(|(a, b)| format!("{a}-{b}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Print the coverage summary of a composite (total, per band, per strip) and
+/// a visible warning for every strip that came out empty. Returns the valid
+/// percentage of the whole output.
+fn report_composite_coverage(
+    report: &surtgis_cloud::composite::CompositeReport,
+    band_names: &[&str],
+) -> f64 {
+    let total = 100.0 * report.valid_fraction();
+    let per_band: Vec<String> = band_names
+        .iter()
+        .enumerate()
+        .map(|(i, b)| format!("{b} {:.1} %", 100.0 * report.band_valid_fraction(i)))
+        .collect();
+    println!(
+        "Coverage: {total:.1} % of the output is valid ({})",
+        per_band.join(", ")
+    );
+    let per_strip: Vec<String> = report
+        .strips
+        .iter()
+        .map(|s| format!("{}:{:.0}%", s.index + 1, 100.0 * s.valid_fraction()))
+        .collect();
+    println!(
+        "  valid per strip (1 = top, {} rows each): {}",
+        report
+            .strips
+            .first()
+            .map(|s| s.row_end - s.row_start)
+            .unwrap_or(0),
+        per_strip.join(" ")
+    );
+    let contrib: Vec<String> = report
+        .strips
+        .iter()
+        .map(|s| {
+            format!(
+                "{}:{}",
+                s.index + 1,
+                s.scenes_contributing.iter().min().copied().unwrap_or(0)
+            )
+        })
+        .collect();
+    println!(
+        "  scenes contributing per strip (of {}): {}",
+        report.scenes_used,
+        contrib.join(" ")
+    );
+    let empty = report.empty_strips();
+    if !empty.is_empty() {
+        let (req, read, failed) = empty.iter().fold((0, 0, 0), |(a, b, c), s| {
+            (a + s.tiles_requested, b + s.tiles_read, c + s.tiles_failed)
+        });
+        eprintln!(
+            "⚠ {} of {} strips have NO valid data (rows {}). In those strips {} of {} tile \
+             reads returned data and {} failed. An empty strip with a straight edge is not a \
+             cloud mask: check the dates (--date-selection, --max-cloud) and the tile failures above.",
+            empty.len(),
+            report.strips.len(),
+            empty_strip_spans(&empty),
+            read,
+            req,
+            failed
+        );
+    }
+    total
+}
+
 /// Run one composite through the RAM-budgeted [`CompositeEngine`], streaming
 /// each requested band straight to its `band_paths[i]` GeoTIFF.
 ///
@@ -2002,6 +2117,7 @@ fn run_engine_composite(
     compress: bool,
     max_tile_failures: usize,
     harmonize: bool,
+    tuning: &CompositeTuning,
     progress: &mut dyn surtgis_cloud::composite::CompositeProgress,
 ) -> Result<surtgis_cloud::composite::CompositeReport> {
     use surtgis_cloud::composite::{CompositeEngine, CompositeSpec, OutputGrid};
@@ -2043,6 +2159,9 @@ fn run_engine_composite(
         budget_gb,
         max_tile_failures,
         use_cache,
+        date_selection: tuning.date_selection,
+        max_cloud: tuning.max_cloud,
+        resolution: tuning.resolution,
     };
 
     // --- Injected collaborators (dependency inversion) ---
@@ -2094,8 +2213,11 @@ fn handle_multiband_composite(
     compress: bool,
     max_tile_failures: usize,
     harmonize: bool,
+    tuning: &CompositeTuning,
 ) -> Result<()> {
-    use surtgis_cloud::composite::{CompositeProgress, OutputGrid, StripPlan};
+    use surtgis_cloud::composite::{
+        CompositeProgress, DateCandidate, DateSelection, OutputGrid, StripPlan, StripStats,
+    };
 
     let n_bands = band_names.len();
     println!(
@@ -2232,16 +2354,67 @@ fn handle_multiband_composite(
                 read_rss_mb()
             );
         }
-        fn band_contribution(&mut self, band_idx: usize, contributed: usize, total: usize) {
-            if band_idx == 0 || band_idx == self.n_bands - 1 {
-                let name = self
-                    .band_names
-                    .get(band_idx)
-                    .map(|s| s.as_str())
-                    .unwrap_or("?");
+        fn dates_selected(
+            &mut self,
+            method: DateSelection,
+            chosen: &[DateCandidate],
+            candidates: usize,
+            note: Option<&str>,
+        ) {
+            if let Some(note) = note {
+                eprintln!("  Date selection: {note}");
+            }
+            let rule = match method {
+                DateSelection::CloudCover => "eo:cloud_cover of the tiles, weighted by tile count",
+                DateSelection::LocalClear => "valid share of the bbox after the cloud mask",
+                DateSelection::Tiles => "item count (legacy rule, blind to clouds)",
+            };
+            println!(
+                "Dates: {} of {} chosen by {} (--date-selection {})",
+                chosen.len(),
+                candidates,
+                rule,
+                method.as_str()
+            );
+            for c in chosen {
+                let cloud = c
+                    .cloud_cover
+                    .map(|v| format!("{v:.0} %"))
+                    .unwrap_or_else(|| "n/a".into());
+                let local = c
+                    .clear_fraction
+                    .map(|f| format!(", bbox valid {:.0} %", 100.0 * f))
+                    .unwrap_or_default();
+                println!(
+                    "  {}  {} items / {} tiles, tile cloud cover {}{}",
+                    c.date, c.items, c.tiles, cloud, local
+                );
+            }
+        }
+        fn strip_stats(&mut self, s: &StripStats) {
+            let band = self.band_names.first().map(|b| b.as_str()).unwrap_or("?");
+            eprintln!(
+                "  strip {}/{} rows {}-{}: {:.1} % valid; tiles {} read / {} outside / {} failed; \
+                 scenes contributing to '{}': {} of {}",
+                s.index + 1,
+                s.of,
+                s.row_start,
+                s.row_end,
+                100.0 * s.valid_fraction(),
+                s.tiles_read,
+                s.tiles_outside,
+                s.tiles_failed,
+                band,
+                s.scenes_contributing.first().copied().unwrap_or(0),
+                s.scenes
+            );
+            if s.is_empty() {
                 eprintln!(
-                    "  band '{}': {} / {} scenes contributed data",
-                    name, contributed, total
+                    "⚠ strip {}/{} (rows {}-{}) is EMPTY",
+                    s.index + 1,
+                    s.of,
+                    s.row_start,
+                    s.row_end
                 );
             }
         }
@@ -2285,6 +2458,7 @@ fn handle_multiband_composite(
         compress,
         max_tile_failures,
         harmonize,
+        tuning,
         &mut progress,
     )?;
     println!(); // newline after the \r strip progress
@@ -2323,6 +2497,24 @@ fn handle_multiband_composite(
         (grid.cols * grid.rows) as f64 / 1e6,
         start.elapsed()
     );
+    println!(
+        "  grid: {:.1} m pixels, {}; tile reads: {} from overviews, {} at full resolution",
+        grid.pixel_size(),
+        grid.epsg()
+            .map(|e| format!("EPSG:{e}"))
+            .unwrap_or_else(|| "unknown CRS".into()),
+        report.overview_reads,
+        report.full_res_reads
+    );
+
+    let valid_pct = report_composite_coverage(&report, band_names);
+    if let Some(min) = tuning.min_coverage
+        && valid_pct < min
+    {
+        anyhow::bail!(
+            "coverage {valid_pct:.1} % is below --min-coverage {min:.1} % (the output files were written)"
+        );
+    }
 
     Ok(())
 }
@@ -2378,7 +2570,19 @@ fn handle_time_series(
     let mut metadata: Vec<serde_json::Value> = Vec::with_capacity(total);
 
     for (i, (win_start, win_end)) in intervals.iter().enumerate() {
-        let win_dt = format!("{}/{}", format_date(win_start), format_date(win_end));
+        // A bare end date now means "through the end of that day". The last
+        // window ends on the user's end date (inclusive); every other window
+        // ends where the next one starts, so its end is pinned to midnight to
+        // keep consecutive windows from sharing a day.
+        let win_dt = if i + 1 == total {
+            format!("{}/{}", format_date(win_start), format_date(win_end))
+        } else {
+            format!(
+                "{}T00:00:00Z/{}T00:00:00Z",
+                format_date(win_start),
+                format_date(win_end)
+            )
+        };
         let label = format_date(win_start);
         println!(
             "[{}/{}] {} → {}",
@@ -2410,6 +2614,7 @@ fn handle_time_series(
             compress,
             0, // max_tile_failures: never abort, just gap-fill (as before)
             harmonize,
+            &CompositeTuning::default(),
             &mut progress,
         );
 
