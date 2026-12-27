@@ -174,6 +174,30 @@ pub struct StripStats {
     /// Tile reads that failed after retries, plus tiles that could not be
     /// brought onto the output grid.
     pub tiles_failed: usize,
+    /// The same tile counts and valid cells broken down by scene (date), in
+    /// the order the scenes are composited.
+    pub per_scene: Vec<SceneStripStats>,
+}
+
+/// What one scene (date) did in one strip: the tiles it asked for and what
+/// came of them, and the valid cells it brought per band after the cloud
+/// mask and the resampling onto the grid — before compositing, so the cells
+/// of two dates overlap.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneStripStats {
+    /// Acquisition date, `YYYY-MM-DD`.
+    pub date: String,
+    /// Tile reads requested (mask and data assets, all bands).
+    pub tiles_requested: usize,
+    /// Tile reads that returned data.
+    pub tiles_read: usize,
+    /// Tile reads that fell outside the strip or hit a 404 (benign).
+    pub tiles_outside: usize,
+    /// Tile reads that failed after retries, plus tiles that could not be
+    /// brought onto the output grid.
+    pub tiles_failed: usize,
+    /// Per band: valid (finite) cells this scene contributed to the strip.
+    pub valid_cells: Vec<usize>,
 }
 
 impl StripStats {
@@ -888,11 +912,13 @@ impl CompositeEngine {
             let mut tally = TileTally::default();
             let mut strip_valid = vec![0usize; n_bands];
             let mut strip_contrib = vec![0usize; n_bands];
+            let mut scene_tally = vec![TileTally::default(); n_scenes];
+            let mut scene_valid = vec![vec![0usize; n_bands]; n_scenes];
 
             // --- Phase A: mosaicked cloud masks, one per scene ---
             let mut scene_masks: Vec<Option<Raster<f64>>> = Vec::with_capacity(n_scenes);
             let mut phase_a_tiles = 0usize;
-            for scene in scenes.iter_mut() {
+            for (si, scene) in scenes.iter_mut().enumerate() {
                 self.refresh_tokens_if_stale(scene);
                 let (mask_tasks, mask_epsg): (Vec<(String, BBox)>, Vec<Option<u32>>) = scene
                     .tiles
@@ -921,6 +947,7 @@ impl CompositeEngine {
                 let mut mask_tiles = Vec::with_capacity(outcomes.len());
                 for (outcome, epsg) in outcomes.into_iter().zip(mask_epsg) {
                     tally.count(&outcome);
+                    scene_tally[si].count(&outcome);
                     match outcome {
                         TileOutcome::Data(r) => mask_tiles.push((r, epsg)),
                         TileOutcome::Failed(msg) => {
@@ -938,6 +965,7 @@ impl CompositeEngine {
                     progress.tile_failed(&msg);
                     failed_tiles += 1;
                     tally.failed += 1;
+                    scene_tally[si].failed += 1;
                     failed_dates.insert(scene.date.clone());
                     last_error = Some(msg);
                 }
@@ -1003,6 +1031,7 @@ impl CompositeEngine {
                         .zip(task_epsg.iter())
                     {
                         tally.count(&outcome);
+                        scene_tally[si].count(&outcome);
                         match outcome {
                             TileOutcome::Data(r) => {
                                 per_band[bi_local].push((apply_dn_offset(r, off), epsg))
@@ -1032,6 +1061,7 @@ impl CompositeEngine {
                             progress.tile_failed(&msg);
                             failed_tiles += 1;
                             tally.failed += 1;
+                            scene_tally[si].failed += 1;
                             failed_dates.insert(scene.date.clone());
                             last_error = Some(msg);
                         }
@@ -1048,7 +1078,9 @@ impl CompositeEngine {
                             surtgis_core::ResampleMethod::Bilinear,
                         )
                         .unwrap_or(clean);
-                        if resampled.data().iter().any(|v| v.is_finite()) {
+                        let valid = resampled.data().iter().filter(|v| v.is_finite()).count();
+                        scene_valid[si][chunk_bands[bi_local]] = valid;
+                        if valid > 0 {
                             chunk_scene_strips[bi_local].push(resampled.data().to_owned());
                         }
                     }
@@ -1088,6 +1120,19 @@ impl CompositeEngine {
                 tiles_read: tally.read,
                 tiles_outside: tally.outside,
                 tiles_failed: tally.failed,
+                per_scene: scenes
+                    .iter()
+                    .zip(scene_tally)
+                    .zip(scene_valid)
+                    .map(|((scene, t), valid_cells)| SceneStripStats {
+                        date: scene.date.clone(),
+                        tiles_requested: t.requested,
+                        tiles_read: t.read,
+                        tiles_outside: t.outside,
+                        tiles_failed: t.failed,
+                        valid_cells,
+                    })
+                    .collect(),
             };
             progress.strip_stats(&stats);
             strips.push(stats);

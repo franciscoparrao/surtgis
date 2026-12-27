@@ -15,10 +15,47 @@ use surtgis_core::io::{GeoTiffOptions, read_geotiff, read_geotiff_bands, write_g
 #[cfg(feature = "cloud")]
 use surtgis_cloud::BBox;
 
+static VERBOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether `-v/--verbose` was given (set once by [`setup_logging`]).
+pub fn verbose() -> bool {
+    VERBOSE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Crates whose DEBUG output is transport chatter (one line per connection,
+/// header and TLS step), not SurtGIS diagnostics: kept at INFO under `-v`.
+const QUIET_UNDER_VERBOSE: &[&str] = &[
+    "hyper",
+    "hyper_util",
+    "h2",
+    "reqwest",
+    "rustls",
+    "tokio_util",
+    "tower",
+    "want",
+    "mio",
+    "object_store",
+];
+
+/// Install the global tracing subscriber. `-v` raises SurtGIS's own output
+/// to DEBUG but keeps the HTTP stack at INFO; `RUST_LOG`, when set, wins
+/// over both (e.g. `RUST_LOG=debug` to see the HTTP chatter again).
 pub fn setup_logging(verbose: bool) {
-    let level = if verbose { Level::DEBUG } else { Level::INFO };
+    use tracing_subscriber::EnvFilter;
+    VERBOSE.store(verbose, std::sync::atomic::Ordering::Relaxed);
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        if verbose {
+            let mut spec = String::from("debug");
+            for krate in QUIET_UNDER_VERBOSE {
+                spec.push_str(&format!(",{krate}=info"));
+            }
+            EnvFilter::new(spec)
+        } else {
+            EnvFilter::new(Level::INFO.as_str())
+        }
+    });
     let subscriber = FmtSubscriber::builder()
-        .with_max_level(level)
+        .with_env_filter(filter)
         .with_target(false)
         .finish();
     tracing::subscriber::set_global_default(subscriber).expect("setting default subscriber failed");
