@@ -6,11 +6,12 @@ use std::time::Instant;
 
 use surtgis_algorithms::imagery::{
     Dos1Params, EviParams, IrMadParams, LandsatToaParams, ReclassifyParams, S2ReflectanceParams,
-    SaviParams, band_math_binary, bsi, burn_severity_classify, cloud_mask_scl,
+    SaviParams, TrueColorParams, band_math_binary, bsi, burn_severity_classify, cloud_mask_scl,
     dn_to_reflectance_s2, dn_to_surface_reflectance_landsat_c2, dn_to_toa_landsat, dnbr, dos1,
     dual_pol_water_index, evi, evi2, feather_mosaic, gndvi, histogram_match, index_builder, ir_mad,
     lee_filter, linear_to_db, mad, median_composite, mndwi, moment_match, msavi, nbr, ndbi, ndmi,
     ndre, ndsi, ndvi, ndwi, ngrdi, reci, reclassify, refined_lee_filter, sar_water_mask, savi,
+    true_color,
 };
 use surtgis_algorithms::pansharpening::{brovey, gram_schmidt, pca_pansharpen};
 
@@ -429,6 +430,69 @@ pub fn handle(algorithm: ImageryCommands, compress: bool) -> Result<()> {
                 .context("Stack write failed")?;
             done(
                 &format!("Stack ({} bands)", bands.len()),
+                &output,
+                start.elapsed(),
+            );
+        }
+
+        ImageryCommands::TrueColor {
+            red,
+            green,
+            blue,
+            output,
+            scale,
+            black_pct,
+            white_pct,
+            black,
+            white,
+            midtone,
+            contrast,
+            saturation,
+            deep_water,
+            alpha,
+        } => {
+            let r = read_dem(&red).with_context(|| format!("reading {}", red.display()))?;
+            let g = read_dem(&green).with_context(|| format!("reading {}", green.display()))?;
+            let b = read_dem(&blue).with_context(|| format!("reading {}", blue.display()))?;
+            let mut params = TrueColorParams::default();
+            params.scale = scale;
+            params.black_pct = black_pct;
+            params.white_pct = white_pct;
+            params.black = black;
+            params.white = white;
+            params.midtone = midtone;
+            params.contrast = contrast;
+            params.saturation = saturation;
+            params.deep_water = deep_water;
+            let start = Instant::now();
+            let res = true_color(&r, &g, &b, &params).context("true colour failed")?;
+            let mut bands: Vec<&surtgis_core::Raster<u8>> = res.rgb.iter().collect();
+            if alpha {
+                bands.push(&res.alpha);
+            }
+            let opts = compress.then(|| surtgis_core::io::GeoTiffOptions {
+                compression: "DEFLATE".to_string(),
+                ..Default::default()
+            });
+            surtgis_core::io::write_geotiff_multiband(&bands, &output, opts)
+                .context("true colour write failed")?;
+            println!(
+                "  black {:.5}, white {:.5} (reflectance), gamma {:.3}; no data {:.2} %",
+                res.black,
+                res.white,
+                res.gamma,
+                100.0 * res.empty_fraction
+            );
+            println!(
+                "  to stretch another image alike: --black {:.5} --white {:.5}",
+                res.black, res.white
+            );
+            done(
+                if alpha {
+                    "True colour (RGBA, 8-bit)"
+                } else {
+                    "True colour (RGB, 8-bit)"
+                },
                 &output,
                 start.elapsed(),
             );

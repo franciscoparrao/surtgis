@@ -1794,3 +1794,57 @@ fn wind_exposure_direction_is_in_degrees() {
         "south wind, north wall: expected 0, got {v}"
     );
 }
+
+/// `imagery true-color` writes a 3-band 8-bit RGB GeoTIFF on the input
+/// grid (4 bands with `--alpha`), prints the black/white points, and the
+/// colour order follows the bands (a red-dominant surface comes out red).
+#[test]
+fn imagery_true_color_writes_rgb8() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, k: f64| {
+        let mut r = Raster::<f64>::new(12, 10);
+        r.set_transform(GeoTransform::new(500_000.0, 7_000_000.0, 10.0, -10.0));
+        for row in 0..12 {
+            for col in 0..10 {
+                r.set(row, col, 300.0 + k * (row * 10 + col) as f64)
+                    .unwrap();
+            }
+        }
+        r.set(0, 0, f64::NAN).unwrap();
+        let p = dir.path().join(name);
+        surtgis_core::io::write_geotiff(&r, &p, None).unwrap();
+        p
+    };
+    let (red, green, blue) = (
+        write("r.tif", 30.0),
+        write("g.tif", 20.0),
+        write("b.tif", 10.0),
+    );
+    let out = dir.path().join("rgb.tif");
+    surtgis_cmd()
+        .args(["imagery", "true-color", "--red"])
+        .arg(&red)
+        .arg("--green")
+        .arg(&green)
+        .arg("--blue")
+        .arg(&blue)
+        .arg(&out)
+        .arg("--alpha")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--black").and(predicate::str::contains("--white")));
+    let bands: Vec<Raster<f64>> = surtgis_core::io::read_geotiff_bands(&out).unwrap();
+    assert_eq!(bands.len(), 4);
+    assert_eq!(bands[0].shape(), (12, 10));
+    assert_eq!(bands[3].data()[[0, 0]], 0.0, "no-data cell is transparent");
+    assert_eq!(bands[3].data()[[5, 5]], 255.0);
+    let (r, g, b) = (
+        bands[0].data()[[6, 6]],
+        bands[1].data()[[6, 6]],
+        bands[2].data()[[6, 6]],
+    );
+    assert!(
+        r > g && g > b,
+        "red-dominant surface must render red: {r} {g} {b}"
+    );
+}

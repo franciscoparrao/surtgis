@@ -2092,6 +2092,57 @@ pub enum ImageryCommands {
         #[arg(long = "band", required = true)]
         bands: Vec<PathBuf>,
     },
+    /// Natural-colour 8-bit RGB from red, green and blue reflectance, for
+    /// print or screen. The tone curve acts on luminance only, so the
+    /// proportions between the three bands are kept; a channel that would
+    /// saturate lowers the saturation instead of clipping.
+    TrueColor {
+        /// Red band (e.g. Sentinel-2 B04)
+        #[arg(long)]
+        red: PathBuf,
+        /// Green band (e.g. Sentinel-2 B03)
+        #[arg(long)]
+        green: PathBuf,
+        /// Blue band (e.g. Sentinel-2 B02)
+        #[arg(long)]
+        blue: PathBuf,
+        /// Output GeoTIFF, 3-band RGB 8-bit (4-band RGBA with --alpha)
+        output: PathBuf,
+        /// Divide the input by this to get reflectance (10000 for
+        /// Sentinel-2 L2A digital numbers, 1 for reflectance)
+        #[arg(long, default_value = "10000")]
+        scale: f64,
+        /// Luminance percentile whose value × 0.35 is the black point
+        #[arg(long, default_value = "0.4")]
+        black_pct: f64,
+        /// Luminance percentile taken as the white point
+        #[arg(long, default_value = "99.6")]
+        white_pct: f64,
+        /// Fixed black point in reflectance (overrides --black-pct). Use the
+        /// value printed by another run to stretch a series alike
+        #[arg(long)]
+        black: Option<f64>,
+        /// Fixed white point in reflectance (overrides --white-pct)
+        #[arg(long)]
+        white: Option<f64>,
+        /// Grey level (0-1) the median luminance is mapped to
+        #[arg(long, default_value = "0.5")]
+        midtone: f64,
+        /// Weight (0-1) of the S-curve in the tone curve
+        #[arg(long, default_value = "0.45")]
+        contrast: f64,
+        /// Saturation multiplier (1 = as measured)
+        #[arg(long, default_value = "1.0")]
+        saturation: f64,
+        /// Saturation kept over deep water (luminance near 0), rising to 1
+        /// at luminance 0.07; 1 turns the damping off
+        #[arg(long, default_value = "0.55")]
+        deep_water: f64,
+        /// Write an alpha band (transparent where a band has no data)
+        /// instead of filling those cells with mid grey
+        #[arg(long)]
+        alpha: bool,
+    },
     /// Bitemporal change detection: MAD / IR-MAD (Nielsen 1998, 2007)
     ChangeDetection {
         #[command(subcommand)]

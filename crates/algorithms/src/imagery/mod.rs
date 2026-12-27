@@ -5,6 +5,7 @@
 //! - Normalized difference: generic two-band index
 //! - Band math: arbitrary raster algebra expressions
 //! - Reclassify: value-based reclassification
+//! - True colour: red/green/blue reflectance to 8-bit natural-colour RGB
 
 mod band_math;
 mod burn_severity;
@@ -19,6 +20,7 @@ mod mad;
 mod reclassify;
 #[cfg(feature = "unstable")]
 mod sar;
+mod true_color;
 
 pub use band_math::{BandMathOp, band_math, band_math_binary};
 pub use burn_severity::{burn_severity_classify, dnbr};
@@ -48,3 +50,4 @@ pub use sar::{
     SAR_NODATA, SAR_NON_WATER, SAR_WATER, db_to_linear, dual_pol_water_index, lee_filter,
     linear_to_db, refined_lee_filter, sar_water_mask,
 };
+pub use true_color::{TrueColorParams, TrueColorResult, true_color};
