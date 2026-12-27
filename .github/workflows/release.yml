@@ -11,7 +11,17 @@ name: Release binaries
 #
 # `workflow_dispatch` is also available for a manual run against an existing
 # tag — useful when you need to re-try after a transient CI failure without
-# re-tagging.
+# re-tagging. It uses this file as it is on the branch it is run from, and
+# builds the code of the tag.
+#
+# macOS runners: GitHub-hosted macOS arm64 capacity is short at times, and the
+# macOS job can end "cancelled" after 15 minutes in the queue without running
+# (v1.17.0, v1.18.0). The release therefore does not depend on macOS: once
+# every build has ended, it is published if the Linux and Windows archives
+# exist, with the macOS one when there is one. If it is missing, re-run the
+# failed jobs of the same run (`gh run rerun <run-id> --failed`) while its
+# artifacts are kept (7 days): macOS builds again, `release` re-runs after it,
+# and the archive is added to the existing release.
 
 on:
   push:
@@ -118,6 +128,10 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: build
+    # Run even when a build failed or was cancelled; the "Check archives" step
+    # stops the release unless only macOS is missing. (`needs.build.result` is
+    # one value for the whole matrix, so it cannot tell which build is missing.)
+    if: always()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -128,6 +142,33 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+
+      - name: Check archives
+        shell: bash
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          missing=0
+          for archive in \
+            "surtgis-${TAG}-x86_64-unknown-linux-gnu.tar.gz" \
+            "surtgis-${TAG}-x86_64-unknown-linux-gnu-v3.tar.gz" \
+            "surtgis-${TAG}-x86_64-pc-windows-msvc.zip"; do
+            if [ ! -s "artifacts/$archive" ]; then
+              echo "::error title=Archive missing::$archive was not built; not publishing the release"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+          if [ ! -s "artifacts/surtgis-${TAG}-aarch64-apple-darwin.tar.gz" ]; then
+            msg="macOS binary missing. Publishing the release without it; add it with: gh run rerun $RUN_ID --failed"
+            echo "::warning title=macOS binary missing::$msg"
+            {
+              echo "### macOS binary missing"
+              echo ""
+              echo "$msg"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Extract release notes from CHANGELOG
         id: notes
