@@ -54,6 +54,11 @@ breaking changes only ship in a major version and are called out under a
 - `--scl-asset` and `--scl-keep` have been ignored since the collection
   profiles took over masking; passing a non-default value now prints a
   warning instead of being silently dropped.
+- `-v/--verbose` no longer floods the terminal with the HTTP stack's
+  DEBUG output (h2 frames, connection pooling): those crates stay at
+  INFO. Bahamas, one band, five dates, 35 m: 1731 lines (1693 of them
+  HTTP DEBUG) → 59. `RUST_LOG`, when set, takes precedence (e.g.
+  `RUST_LOG=debug` to see the HTTP chatter again).
 
 ### Added
 
@@ -84,6 +89,12 @@ breaking changes only ship in a major version and are called out under a
 - Offline end-to-end tests of the composite (`composite_offline.rs` in
   `surtgis-cloud`, `stac_composite_offline.rs` in the CLI): a local STAC
   server and synthetic COGs in UTM zones 27 and 28.
+- `stac composite -v`: under each strip line, one line per date with the
+  tile reads requested / read / outside / failed and the share of the
+  strip each band of that date covers after the cloud mask (before
+  compositing, so dates overlap). In the library, `StripStats::per_scene`
+  (`SceneStripStats`).
+
 
 ## [1.17.0] - 2026-12-22
 

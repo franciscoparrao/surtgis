@@ -23,7 +23,7 @@ use ndarray::Array2;
 use surtgis_cloud::BBox;
 use surtgis_cloud::composite::{
     AssetResolver, CompositeEngine, CompositeProgress, CompositeSpec, DateCandidate, DateSelection,
-    DefaultAssetResolver, MaskApplier, OutputGrid, StripSink, StripStats,
+    DefaultAssetResolver, MaskApplier, OutputGrid, SceneStripStats, StripSink, StripStats,
 };
 use surtgis_cloud::reproject::{parse_utm_epsg, utm_to_wgs84, wgs84_to_utm};
 use surtgis_core::io::{CogOptions, write_cog};
@@ -776,6 +776,65 @@ fn unreadable_tiles_are_counted_as_failures() {
     assert_eq!(
         report.strips.iter().map(|s| s.tiles_failed).sum::<usize>(),
         report.failed_tiles
+    );
+}
+
+/// The per-date breakdown of a strip (what `-v` prints) adds up to the strip
+/// totals, puts each failure on the date it belongs to, and never credits a
+/// date with more valid cells than the composite has.
+#[test]
+fn strip_stats_break_down_by_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let south = write_tile(dir.path(), "south28", 32628, SOUTH, PX, &field);
+    let north27 = write_tile(dir.path(), "north27", 32627, NORTH, PX, &field);
+    let broken = dir.path().join("broken.tif");
+    std::fs::write(&broken, b"this is not a tiff").unwrap();
+    let (d1, d2) = ("2026-08-10T12:59:00Z", "2026-08-12T12:59:00Z");
+    let (base, _) = spawn_stac(vec![
+        stac_item("28S", d1, 32628, 1.0, &[("red", &south)]),
+        stac_item("28N", d1, 32628, 1.0, &[("red", &broken)]),
+        stac_item("28S", d2, 32628, 1.0, &[("red", &south)]),
+        stac_item("27N", d2, 32627, 1.0, &[("red", &north27)]),
+    ]);
+    let spec = base_spec(&base, &["red"], None, "2026-08-01/2026-08-31");
+    let mut engine = CompositeEngine::new(spec).unwrap();
+    let mut sink = MemSink::new(1);
+    let report = engine
+        .run(resolver(), &NoMask, &mut sink, &mut Recorder::default())
+        .unwrap();
+
+    for s in &report.strips {
+        assert_eq!(s.per_scene.len(), s.scenes);
+        let sum = |f: fn(&SceneStripStats) -> usize| s.per_scene.iter().map(f).sum::<usize>();
+        assert_eq!(sum(|d| d.tiles_requested), s.tiles_requested);
+        assert_eq!(sum(|d| d.tiles_read), s.tiles_read);
+        assert_eq!(sum(|d| d.tiles_outside), s.tiles_outside);
+        assert_eq!(sum(|d| d.tiles_failed), s.tiles_failed);
+        for d in &s.per_scene {
+            assert!(d.valid_cells[0] <= s.valid_cells[0], "{d:?} vs {s:?}");
+            if d.date == "2026-08-12" {
+                assert_eq!(d.tiles_failed, 0, "the failure belongs to 2026-08-10");
+            }
+        }
+    }
+    let failed_d1: usize = report
+        .strips
+        .iter()
+        .flat_map(|s| &s.per_scene)
+        .filter(|d| d.date == "2026-08-10")
+        .map(|d| d.tiles_failed)
+        .sum();
+    assert_eq!(failed_d1, report.failed_tiles);
+    assert!(failed_d1 > 0);
+    // The zone-27 tile of 2026-08-12 is the only one north of the seam:
+    // some strip owes its valid cells to that date alone.
+    assert!(
+        report
+            .strips
+            .iter()
+            .any(|s| s.per_scene.iter().any(|d| d.date == "2026-08-12"
+                && d.valid_cells[0] > 0
+                && d.valid_cells[0] == s.valid_cells[0]))
     );
 }
 

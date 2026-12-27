@@ -2408,6 +2408,26 @@ fn handle_multiband_composite(
                 s.scenes_contributing.first().copied().unwrap_or(0),
                 s.scenes
             );
+            if crate::helpers::verbose() {
+                let cells = s.cells.max(1) as f64;
+                for d in &s.per_scene {
+                    let valid: Vec<String> = d
+                        .valid_cells
+                        .iter()
+                        .zip(&self.band_names)
+                        .map(|(v, b)| format!("{b} {:.1} %", 100.0 * *v as f64 / cells))
+                        .collect();
+                    eprintln!(
+                        "      {}: tiles {} requested / {} read / {} outside / {} failed; valid {}",
+                        d.date,
+                        d.tiles_requested,
+                        d.tiles_read,
+                        d.tiles_outside,
+                        d.tiles_failed,
+                        valid.join(", ")
+                    );
+                }
+            }
             if s.is_empty() {
                 eprintln!(
                     "⚠ strip {}/{} (rows {}-{}) is EMPTY",
