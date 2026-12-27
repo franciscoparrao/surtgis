@@ -8,6 +8,8 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+## [1.18.0] - 2026-12-27
+
 ### Fixed
 
 - `stac composite` / `stac time-series`: **whole strips came out empty,
@@ -51,6 +53,11 @@ breaking changes only ship in a major version and are called out under a
   Collections without `eo:cloud_cover` fall back to `tiles`, and say so.
   **Outputs of `stac composite` and `stac time-series` change** for the
   same command line; pass `--date-selection tiles` to reproduce 1.17.0.
+- Python: `surtgis.composite` takes the same new default (dates by
+  `eo:cloud_cover`), so its output can change too. New parameter
+  `date_selection="cloud" | "local" | "tiles"`, as in the CLI;
+  `date_selection="tiles"` reproduces 1.17.0. The returned `meta` adds
+  `date_selection` (the rule applied) and `dates` (the dates composited).
 - `--scl-asset` and `--scl-keep` have been ignored since the collection
   profiles took over masking; passing a non-default value now prints a
   warning instead of being silently dropped.

@@ -84,7 +84,7 @@ bits_per_sample.
     """
     ...
 
-def composite(catalog: str, collection: str, bbox: tuple[float, float, float, float], bands: list[str], datetime: str, max_scenes: int = 6, band_chunk_size: int = 1, budget_gb: float = 16.0, max_tile_failures: int = 0, use_cache: bool = False) -> tuple[dict[str, typing.Any], dict[str, typing.Any]]:
+def composite(catalog: str, collection: str, bbox: tuple[float, float, float, float], bands: list[str], datetime: str, max_scenes: int = 6, band_chunk_size: int = 1, budget_gb: float = 16.0, max_tile_failures: int = 0, use_cache: bool = False, date_selection: str = "cloud") -> tuple[dict[str, typing.Any], dict[str, typing.Any]]:
     """Build a cloud-free multiband composite from a STAC catalog.
 
 Searches the catalog, downloads and mosaics each band across the selected
@@ -103,6 +103,12 @@ Args:
     budget_gb: RAM budget for strip sizing (default 16.0).
     max_tile_failures: abort after this many failed tiles (0 = never).
     use_cache: cache decoded tiles on disk between strips (default False).
+    date_selection: how the scene dates are chosen, as in
+        `surtgis stac composite --date-selection`: "cloud" (default) ranks
+        by the catalog's eo:cloud_cover weighted by tile count; "local"
+        measures the cloud mask over the bbox on a coarse overview;
+        "tiles" is the rule up to 1.17.0 (most STAC items first), for
+        reproducing older outputs.
 
 Returns:
     (bands, meta): `bands` is a dict of band key → 2D float64 numpy array
@@ -110,7 +116,9 @@ Returns:
     `crs`, `width`, `height` shared by every band, plus a quality report
     (`scenes_used`, `total_tiles`, `failed_tiles`, `failed_dates`,
     `last_error`) so degraded output from failed tiles is visible rather
-    than silently gap-filled.
+    than silently gap-filled, and `date_selection` (the rule actually
+    applied: it falls back to "tiles" when the items carry no
+    eo:cloud_cover) with `dates`, the dates composited in rank order.
     """
     ...
 
