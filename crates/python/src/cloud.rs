@@ -256,8 +256,8 @@ fn stac_sign_href(py: Python<'_>, href: &str, collection: &str, catalog: &str) -
 use std::sync::Arc;
 use surtgis_algorithms::imagery::{CloudMaskStrategy, LandsatQaMask, NoCloudMask, S2SclMask};
 use surtgis_cloud::composite::{
-    CompositeEngine, CompositeSpec, DefaultAssetResolver, MaskApplier, NoProgress, OutputGrid,
-    StripSink,
+    CompositeEngine, CompositeSpec, DateSelection, DefaultAssetResolver, MaskApplier, NoProgress,
+    OutputGrid, StripSink,
 };
 
 /// Wraps a cloud-mask strategy as a composite `MaskApplier`.
@@ -325,6 +325,12 @@ fn mask_for_collection(collection: &str) -> (Option<String>, Arc<dyn CloudMaskSt
 ///     budget_gb: RAM budget for strip sizing (default 16.0).
 ///     max_tile_failures: abort after this many failed tiles (0 = never).
 ///     use_cache: cache decoded tiles on disk between strips (default False).
+///     date_selection: how the scene dates are chosen, as in
+///         `surtgis stac composite --date-selection`: "cloud" (default) ranks
+///         by the catalog's eo:cloud_cover weighted by tile count; "local"
+///         measures the cloud mask over the bbox on a coarse overview;
+///         "tiles" is the rule up to 1.17.0 (most STAC items first), for
+///         reproducing older outputs.
 ///
 /// Returns:
 ///     (bands, meta): `bands` is a dict of band key → 2D float64 numpy array
@@ -332,11 +338,14 @@ fn mask_for_collection(collection: &str) -> (Option<String>, Arc<dyn CloudMaskSt
 ///     `crs`, `width`, `height` shared by every band, plus a quality report
 ///     (`scenes_used`, `total_tiles`, `failed_tiles`, `failed_dates`,
 ///     `last_error`) so degraded output from failed tiles is visible rather
-///     than silently gap-filled.
+///     than silently gap-filled, and `date_selection` (the rule actually
+///     applied: it falls back to "tiles" when the items carry no
+///     eo:cloud_cover) with `dates`, the dates composited in rank order.
 #[pyfunction]
 #[pyo3(signature = (
     catalog, collection, bbox, bands, datetime, max_scenes=6,
-    band_chunk_size=1, budget_gb=16.0, max_tile_failures=0, use_cache=false
+    band_chunk_size=1, budget_gb=16.0, max_tile_failures=0, use_cache=false,
+    date_selection="cloud"
 ))]
 #[allow(clippy::too_many_arguments)]
 fn composite<'py>(
@@ -351,10 +360,12 @@ fn composite<'py>(
     budget_gb: f64,
     max_tile_failures: usize,
     use_cache: bool,
+    date_selection: &str,
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
     if bands.is_empty() {
         return Err(PyValueError::new_err("bands must not be empty"));
     }
+    let date_selection: DateSelection = date_selection.parse().map_err(PyValueError::new_err)?;
     let (mask_key, strategy) = mask_for_collection(collection);
     let spec = CompositeSpec {
         catalog: catalog.to_string(),
@@ -370,7 +381,7 @@ fn composite<'py>(
         budget_gb,
         max_tile_failures,
         use_cache,
-        date_selection: Default::default(),
+        date_selection,
         max_cloud: None,
         resolution: None,
     };
@@ -429,6 +440,9 @@ fn composite<'py>(
         Some(e) => meta.set_item("last_error", e)?,
         None => meta.set_item("last_error", py.None())?,
     }
+    meta.set_item("date_selection", report.date_selection.as_str())?;
+    let dates: Vec<&str> = report.dates.iter().map(|d| d.date.as_str()).collect();
+    meta.set_item("dates", dates)?;
     Ok((bands_out, meta))
 }
 
