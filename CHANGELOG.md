@@ -8,6 +8,22 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Added
+
+- `imagery true-color --red R --green G --blue B OUT.tif`: natural-colour
+  8-bit RGB GeoTIFF (RGBA with `--alpha`) for print or screen. The tone
+  curve acts on luminance only (black point at a low percentile, white
+  at a high one, a gamma that puts the median at `--midtone`, opened
+  shadows and an S-curve weighted by `--contrast`), so the proportions
+  between the bands are kept; colour is damped over deep water
+  (`--deep-water`), and a channel that would saturate lowers the
+  saturation instead of clipping. The black and white points are printed
+  and can be fixed with `--black`/`--white` to stretch a series alike.
+  Ported from the almanac's print script (`satelite_revela.py`): on its
+  30 Sentinel-2 scenes the output differs from that script's curve by at
+  most 1 level, in under 1 % of the cells (float32 versus float64
+  rounding). In the library: `imagery::true_color`, `TrueColorParams`.
+
 ## [1.18.0] - 2026-12-27
 
 ### Fixed

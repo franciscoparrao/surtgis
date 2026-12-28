@@ -35,6 +35,7 @@ Commands:
   calibrate         Radiometric calibration: DN → TOA reflectance, surface reflectance, DOS1
   pansharpen        Pansharpening: fuse high-res pan with low-res multispectral
   stack             Stack 1/3/4 single-band rasters into a single multi-band GeoTIFF
+  true-color        Natural-colour 8-bit RGB from red, green and blue reflectance, for print or screen. The tone curve acts on luminance only, so the proportions between the three bands are kept; a channel that would saturate lowers the saturation instead of clipping
   change-detection  Bitemporal change detection: MAD / IR-MAD (Nielsen 1998, 2007)
   color-balance     Inter-tile colour balancing: histogram or moment matching
   mosaic-feather    Distance-weighted feather-blend mosaic of aligned rasters
@@ -650,6 +651,39 @@ Options:
       --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
       --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
       --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
+  -h, --help                         Print help
+```
+
+## `imagery true-color` {#true-color}
+
+```text
+Natural-colour 8-bit RGB from red, green and blue reflectance, for print or screen. The tone curve acts on luminance only, so the proportions between the three bands are kept; a channel that would saturate lowers the saturation instead of clipping
+
+Usage: surtgis imagery true-color [OPTIONS] --red <RED> --green <GREEN> --blue <BLUE> <OUTPUT>
+
+Arguments:
+  <OUTPUT>  Output GeoTIFF, 3-band RGB 8-bit (4-band RGBA with --alpha)
+
+Options:
+      --red <RED>                    Red band (e.g. Sentinel-2 B04)
+  -v, --verbose                      Verbose output
+      --compress                     Compress output GeoTIFFs (deflate)
+      --green <GREEN>                Green band (e.g. Sentinel-2 B03)
+      --blue <BLUE>                  Blue band (e.g. Sentinel-2 B02)
+      --streaming                    Force streaming mode (otherwise chosen automatically when the raster does not fit in the memory budget)
+      --max-memory <MAX_MEMORY>      Memory budget (e.g., 4G, 1024MB, 500MiB). Commands that can stream switch to streaming when the raster would not fit in it; it can raise or lower the default, which for terrain commands is 70% of the available RAM
+      --scale <SCALE>                Divide the input by this to get reflectance (10000 for Sentinel-2 L2A digital numbers, 1 for reflectance) [default: 10000]
+      --black-pct <BLACK_PCT>        Luminance percentile whose value × 0.35 is the black point [default: 0.4]
+      --output-dtype <OUTPUT_DTYPE>  Sample type of Float64 outputs: `f64` (default) or `f32` (half the size; nodata stays NaN) [default: f64] [possible values: f32, f64]
+      --no-provenance                Do not embed a provenance record (command, hashed inputs, output digest) in the written GeoTIFFs, and skip hashing the inputs. Also honoured as SURTGIS_NO_PROVENANCE=1
+      --white-pct <WHITE_PCT>        Luminance percentile taken as the white point [default: 99.6]
+      --black <BLACK>                Fixed black point in reflectance (overrides --black-pct). Use the value printed by another run to stretch a series alike
+      --white <WHITE>                Fixed white point in reflectance (overrides --white-pct)
+      --midtone <MIDTONE>            Grey level (0-1) the median luminance is mapped to [default: 0.5]
+      --contrast <CONTRAST>          Weight (0-1) of the S-curve in the tone curve [default: 0.45]
+      --saturation <SATURATION>      Saturation multiplier (1 = as measured) [default: 1.0]
+      --deep-water <DEEP_WATER>      Saturation kept over deep water (luminance near 0), rising to 1 at luminance 0.07; 1 turns the damping off [default: 0.55]
+      --alpha                        Write an alpha band (transparent where a band has no data) instead of filling those cells with mid grey
   -h, --help                         Print help
 ```
 
