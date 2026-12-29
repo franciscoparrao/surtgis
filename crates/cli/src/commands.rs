@@ -2778,8 +2778,15 @@ pub enum StacCommands {
         /// DEPRECATED, ignored: the mask asset comes from the collection profile
         #[arg(long, default_value = "scl")]
         scl_asset: String,
-        /// DEPRECATED, ignored: the collection profile keeps SCL classes 4,5,6,11
-        #[arg(long, default_value = "4,5,6,11")]
+        /// Sentinel-2 L2A scene classes (SCL) kept as valid; every other class
+        /// is masked. Default 4,5,6,11 (vegetation, bare soil, water,
+        /// snow/ice). Over salt flats, glaciers or bright sand the SCL often
+        /// calls the surface cloud (8, 9) or cirrus (10): add those classes
+        /// there. Classes: 0 no data, 1 saturated/defective, 2 dark, 3 cloud
+        /// shadow, 4 vegetation, 5 bare soil, 6 water, 7 unclassified,
+        /// 8 cloud medium, 9 cloud high, 10 cirrus, 11 snow/ice. Ignored for
+        /// other collections
+        #[arg(long, default_value = "4,5,6,11", value_name = "CLASSES")]
         scl_keep: String,
         /// Align output to this raster's grid (resamples to match origin, cell size, dims)
         #[arg(long)]

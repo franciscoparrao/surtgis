@@ -55,9 +55,12 @@ zone of most tiles. Regression tests: `crates/cloud/tests/composite_offline.rs`
   `--date-selection local`.
 - `--date-selection local` measures at most `max(4 × max-scenes, 24)`
   dates, pre-ranked by `eo:cloud_cover`.
-- `--scl-keep` / `--scl-asset` are ignored (a warning says so): the
-  Sentinel-2 profile keeps SCL classes 4, 5, 6 and 11. Classes 2 (dark
-  area) and 7 (unclassified) cannot be kept from the CLI.
+- `--scl-keep` sets the Sentinel-2 SCL classes kept (default 4, 5, 6,
+  11). It was ignored up to 1.18.0 and is honoured again after it. Over salt
+  flats the SCL can call bright salt cloud: on Salar de Uyuni,
+  2026-09-24, 0.95 % of the frame was classes 9/8/7 although it was salt,
+  and the default mask left it empty; keep 8, 9 (and 10) there.
+  `--scl-asset` is still ignored (a warning says so).
 - `--resolution` picks the coarsest overview not coarser than the output
   pixel and then resamples bilinearly; it does not area-average. The SCL
   mask (20 m) is still read at full resolution below a 40 m output.
