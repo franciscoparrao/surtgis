@@ -299,6 +299,22 @@ impl StripSink for BufferSink {
 
 /// Map a collection id to (mask asset key, cloud-mask strategy), mirroring the
 /// CLI's `CollectionProfile`. Unknown collections get no masking.
+/// Sentinel-2 SCL classes for `scl_keep`: each 0–11, at least one; sorted
+/// and deduplicated (the CLI's `--scl-keep` rules).
+fn checked_scl_classes(mut classes: Vec<u8>) -> PyResult<Vec<u8>> {
+    if let Some(bad) = classes.iter().find(|c| **c > 11) {
+        return Err(PyValueError::new_err(format!(
+            "scl_keep: {bad} is not a Sentinel-2 SCL class (0-11)"
+        )));
+    }
+    classes.sort_unstable();
+    classes.dedup();
+    if classes.is_empty() {
+        return Err(PyValueError::new_err("scl_keep needs at least one class"));
+    }
+    Ok(classes)
+}
+
 fn mask_for_collection(collection: &str) -> (Option<String>, Arc<dyn CloudMaskStrategy>) {
     match collection {
         "sentinel-2-l2a" => (Some("scl".into()), Arc::new(S2SclMask::new())),
@@ -331,6 +347,16 @@ fn mask_for_collection(collection: &str) -> (Option<String>, Arc<dyn CloudMaskSt
 ///         measures the cloud mask over the bbox on a coarse overview;
 ///         "tiles" is the rule up to 1.17.0 (most STAC items first), for
 ///         reproducing older outputs.
+///     max_cloud: skip dates cloudier than this percentage (eo:cloud_cover of
+///         the tiles; with date_selection="local", the share of the bbox the
+///         mask rejects). Default None: no limit.
+///     resolution: output pixel size in metres; a coarser grid reads the COG
+///         overviews (~ratio² less to download). Default None: native
+///         (10 m for the Sentinel-2 visible bands).
+///     scl_keep: Sentinel-2 L2A scene classes (SCL) kept as valid, e.g.
+///         [4, 5, 6, 8, 9, 11] over a salt flat whose salt the SCL calls
+///         cloud. Default None: 4, 5, 6, 11 (vegetation, bare soil, water,
+///         snow/ice). Only for collection "sentinel-2-l2a".
 ///
 /// Returns:
 ///     (bands, meta): `bands` is a dict of band key → 2D float64 numpy array
@@ -345,7 +371,7 @@ fn mask_for_collection(collection: &str) -> (Option<String>, Arc<dyn CloudMaskSt
 #[pyo3(signature = (
     catalog, collection, bbox, bands, datetime, max_scenes=6,
     band_chunk_size=1, budget_gb=16.0, max_tile_failures=0, use_cache=false,
-    date_selection="cloud"
+    date_selection="cloud", max_cloud=None, resolution=None, scl_keep=None
 ))]
 #[allow(clippy::too_many_arguments)]
 fn composite<'py>(
@@ -361,12 +387,23 @@ fn composite<'py>(
     max_tile_failures: usize,
     use_cache: bool,
     date_selection: &str,
+    max_cloud: Option<f64>,
+    resolution: Option<f64>,
+    scl_keep: Option<Vec<u8>>,
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
     if bands.is_empty() {
         return Err(PyValueError::new_err("bands must not be empty"));
     }
     let date_selection: DateSelection = date_selection.parse().map_err(PyValueError::new_err)?;
-    let (mask_key, strategy) = mask_for_collection(collection);
+    let (mask_key, mut strategy) = mask_for_collection(collection);
+    if let Some(classes) = scl_keep {
+        if collection != "sentinel-2-l2a" {
+            return Err(PyValueError::new_err(format!(
+                "scl_keep only applies to collection 'sentinel-2-l2a', not '{collection}'"
+            )));
+        }
+        strategy = Arc::new(S2SclMask::with_classes(checked_scl_classes(classes)?));
+    }
     let spec = CompositeSpec {
         catalog: catalog.to_string(),
         collection: collection.to_string(),
@@ -382,8 +419,8 @@ fn composite<'py>(
         max_tile_failures,
         use_cache,
         date_selection,
-        max_cloud: None,
-        resolution: None,
+        max_cloud,
+        resolution,
     };
 
     let n_bands = bands.len();

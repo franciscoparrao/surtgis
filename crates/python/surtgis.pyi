@@ -84,7 +84,7 @@ bits_per_sample.
     """
     ...
 
-def composite(catalog: str, collection: str, bbox: tuple[float, float, float, float], bands: list[str], datetime: str, max_scenes: int = 6, band_chunk_size: int = 1, budget_gb: float = 16.0, max_tile_failures: int = 0, use_cache: bool = False, date_selection: str = "cloud") -> tuple[dict[str, typing.Any], dict[str, typing.Any]]:
+def composite(catalog: str, collection: str, bbox: tuple[float, float, float, float], bands: list[str], datetime: str, max_scenes: int = 6, band_chunk_size: int = 1, budget_gb: float = 16.0, max_tile_failures: int = 0, use_cache: bool = False, date_selection: str = "cloud", max_cloud: float | None = None, resolution: float | None = None, scl_keep: list[int] | None = None) -> tuple[dict[str, typing.Any], dict[str, typing.Any]]:
     """Build a cloud-free multiband composite from a STAC catalog.
 
 Searches the catalog, downloads and mosaics each band across the selected
@@ -109,6 +109,16 @@ Args:
         measures the cloud mask over the bbox on a coarse overview;
         "tiles" is the rule up to 1.17.0 (most STAC items first), for
         reproducing older outputs.
+    max_cloud: skip dates cloudier than this percentage (eo:cloud_cover of
+        the tiles; with date_selection="local", the share of the bbox the
+        mask rejects). Default None: no limit.
+    resolution: output pixel size in metres; a coarser grid reads the COG
+        overviews (~ratio² less to download). Default None: native
+        (10 m for the Sentinel-2 visible bands).
+    scl_keep: Sentinel-2 L2A scene classes (SCL) kept as valid, e.g.
+        [4, 5, 6, 8, 9, 11] over a salt flat whose salt the SCL calls
+        cloud. Default None: 4, 5, 6, 11 (vegetation, bare soil, water,
+        snow/ice). Only for collection "sentinel-2-l2a".
 
 Returns:
     (bands, meta): `bands` is a dict of band key → 2D float64 numpy array
