@@ -152,8 +152,8 @@ Options:
           Fail (non-zero exit) when less than this percentage of the output is valid. The files are still written
       --scl-asset <SCL_ASSET>
           DEPRECATED, ignored: the mask asset comes from the collection profile [default: scl]
-      --scl-keep <SCL_KEEP>
-          DEPRECATED, ignored: the collection profile keeps SCL classes 4,5,6,11 [default: 4,5,6,11]
+      --scl-keep <CLASSES>
+          Sentinel-2 L2A scene classes (SCL) kept as valid; every other class is masked. Default 4,5,6,11 (vegetation, bare soil, water, snow/ice). Over salt flats, glaciers or bright sand the SCL often calls the surface cloud (8, 9) or cirrus (10): add those classes there. Classes: 0 no data, 1 saturated/defective, 2 dark, 3 cloud shadow, 4 vegetation, 5 bare soil, 6 water, 7 unclassified, 8 cloud medium, 9 cloud high, 10 cirrus, 11 snow/ice. Ignored for other collections [default: 4,5,6,11]
       --align-to <ALIGN_TO>
           Align output to this raster's grid (resamples to match origin, cell size, dims)
       --naming <NAMING>

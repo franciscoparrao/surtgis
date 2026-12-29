@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use surtgis_algorithms::imagery::{
-    CloudMaskStrategy, HlsFmask, LandsatQaMask, NoCloudMask, S2SclMask,
+    CloudMaskStrategy, HlsFmask, LandsatQaMask, NoCloudMask, S2SclMask, SCL_VALID_DEFAULT,
 };
 use surtgis_cloud::blocking::{CogReaderBlocking, StacClientBlocking};
 use surtgis_cloud::composite::{cog_cache_key, overview_for_target_resolution};
@@ -950,13 +950,22 @@ pub fn handle(action: StacCommands, compress: bool) -> Result<()> {
             // (fixed strip height, one unbounded thread per tile).
             // The mask comes from the collection profile; say so instead of
             // silently ignoring a value the user chose.
-            if scl_keep != "4,5,6,11" || scl_asset != "scl" {
+            if scl_asset != "scl" {
                 eprintln!(
-                    "⚠ --scl-asset / --scl-keep are deprecated and IGNORED: the mask is set by \
-                     the collection profile (Sentinel-2: asset 'scl', classes 4,5,6,11 kept)."
+                    "⚠ --scl-asset is deprecated and IGNORED: the mask asset is set by the \
+                     collection profile (Sentinel-2: 'scl')."
+                );
+            }
+            let scl_keep = parse_scl_keep(&scl_keep)?;
+            // Same name test as `CollectionProfile::from_collection_name`.
+            let is_s2 = collection == "sentinel-2-l2a";
+            if !is_s2 && scl_keep != SCL_VALID_DEFAULT {
+                eprintln!(
+                    "⚠ --scl-keep only applies to Sentinel-2 L2A; IGNORED for '{collection}'."
                 );
             }
             let tuning = CompositeTuning {
+                scl_keep: is_s2.then_some(scl_keep),
                 date_selection: date_selection
                     .parse()
                     .map_err(|e: String| anyhow::anyhow!(e))?,
@@ -2003,6 +2012,23 @@ pub(crate) struct CompositeTuning {
     pub resolution: Option<f64>,
     /// Minimum valid percentage of the output; below it the command fails.
     pub min_coverage: Option<f64>,
+    /// Sentinel-2 SCL classes kept as valid (`None`: the profile default).
+    pub scl_keep: Option<Vec<u8>>,
+}
+
+/// Parse `--scl-keep`: comma-separated SCL classes 0–11, at least one;
+/// sorted and deduplicated.
+fn parse_scl_keep(s: &str) -> Result<Vec<u8>> {
+    let mut classes = crate::helpers::parse_scl_classes(s)?;
+    if let Some(bad) = classes.iter().find(|c| **c > 11) {
+        anyhow::bail!("--scl-keep: {bad} is not a Sentinel-2 SCL class (0-11)");
+    }
+    classes.sort_unstable();
+    classes.dedup();
+    if classes.is_empty() {
+        anyhow::bail!("--scl-keep needs at least one class");
+    }
+    Ok(classes)
 }
 
 /// Ranges of consecutive strip indices, as 1-based row spans, for messages:
@@ -2166,6 +2192,9 @@ fn run_engine_composite(
 
     // --- Injected collaborators (dependency inversion) ---
     let cloud_mask_strategy: Arc<dyn CloudMaskStrategy> = match &profile {
+        CollectionProfile::Sentinel2L2A { .. } if tuning.scl_keep.is_some() => Arc::new(
+            S2SclMask::with_classes(tuning.scl_keep.clone().unwrap_or_default()),
+        ),
         CollectionProfile::Sentinel2L2A {
             cloud_mask_strategy,
         }
@@ -2232,6 +2261,15 @@ fn handle_multiband_composite(
         profile.description(),
         profile.mask_asset_name()
     );
+    if let Some(classes) = &tuning.scl_keep {
+        let list: Vec<String> = classes.iter().map(|c| c.to_string()).collect();
+        let note = if classes.as_slice() == SCL_VALID_DEFAULT {
+            " (default)"
+        } else {
+            ""
+        };
+        eprintln!("  SCL classes kept: {}{note}", list.join(","));
+    }
     if use_cache {
         let sample = cog_cache_path("sample", &BBox::new(0.0, 0.0, 1.0, 1.0));
         if let Some(root) = sample.ancestors().nth(3) {
@@ -2892,6 +2930,15 @@ fn partial_sidecar_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scl_keep_is_parsed_sorted_and_checked() {
+        assert_eq!(parse_scl_keep("4,5,6,11").unwrap(), SCL_VALID_DEFAULT);
+        assert_eq!(parse_scl_keep(" 11, 9,4,9 ").unwrap(), vec![4, 9, 11]);
+        assert!(parse_scl_keep("4,12").is_err());
+        assert!(parse_scl_keep("4,x").is_err());
+        assert!(parse_scl_keep("").is_err());
+    }
 
     fn refl_item(
         collection: &str,

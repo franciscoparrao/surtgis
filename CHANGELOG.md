@@ -8,6 +8,18 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+### Fixed
+
+- `stac composite --scl-keep` is honoured again: it sets the Sentinel-2
+  L2A SCL classes kept as valid (default 4,5,6,11, unchanged). Since the
+  collection profiles took over masking it was ignored (1.18.0 printed a
+  warning). Needed where the SCL mistakes a bright surface for cloud: on
+  Salar de Uyuni (2026-09-24) the default mask emptied 0.95 % of the
+  frame, salt flagged as cloud high/medium. Classes are checked (0-11)
+  and the classes in use are printed; the `local` date selection uses the
+  same mask. Ignored, with a warning, for collections other than
+  Sentinel-2 L2A. `--scl-asset` stays ignored.
+
 ### Added
 
 - `imagery true-color --red R --green G --blue B OUT.tif`: natural-colour

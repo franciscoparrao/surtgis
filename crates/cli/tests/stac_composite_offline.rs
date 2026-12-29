@@ -326,3 +326,47 @@ fn resolution_reads_overviews() {
     assert!((ratio - 4.0).abs() < 0.1, "{ratio}");
     assert!(valid_share(&b) > 0.95, "{}", valid_share(&b));
 }
+
+/// `--scl-keep` is honoured again: on the overcast day the SCL says
+/// "cloud high" (9) over the whole southern tile, so the default classes
+/// leave that tile empty, and keeping class 9 fills it (the salt-flat case,
+/// where the SCL calls bright salt cloud). Out-of-range classes fail.
+#[test]
+fn scl_keep_changes_the_mask() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = catalog(dir.path(), false);
+
+    let masked = dir.path().join("masked.tif");
+    composite(&base, &masked)
+        .args(["--datetime", "2026-07-06", "--date-selection", "tiles"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "SCL classes kept: 4,5,6,11 (default)",
+        ));
+    assert_eq!(
+        valid_share(&read(&masked)),
+        0.0,
+        "class 9 masked by default"
+    );
+
+    let kept = dir.path().join("kept.tif");
+    composite(&base, &kept)
+        .args(["--datetime", "2026-07-06", "--date-selection", "tiles"])
+        .args(["--scl-keep", "11,9,6,5,4,9"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("SCL classes kept: 4,5,6,9,11"))
+        .stderr(predicate::str::contains("IGNORED").not());
+    let share = valid_share(&read(&kept));
+    assert!(
+        share > 0.3,
+        "keeping class 9 must fill the southern tile: {share}"
+    );
+
+    composite(&base, &dir.path().join("bad.tif"))
+        .args(["--datetime", "2026-07-06", "--scl-keep", "4,12"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not a Sentinel-2 SCL class"));
+}
