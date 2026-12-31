@@ -8,6 +8,8 @@ breaking changes only ship in a major version and are called out under a
 
 ## [Unreleased]
 
+## [1.19.0] - 2026-12-31
+
 ### Fixed
 
 - `stac composite --scl-keep` is honoured again: it sets the Sentinel-2
