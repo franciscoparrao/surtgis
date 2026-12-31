@@ -22,6 +22,11 @@ breaking changes only ship in a major version and are called out under a
 
 ### Added
 
+- Python: `surtgis.composite` takes `max_cloud`, `resolution` and
+  `scl_keep`, as `--max-cloud`, `--resolution` and `--scl-keep` in the
+  CLI. `scl_keep` is checked like the CLI's (classes 0-11, at least
+  one) but raises `ValueError` for a collection other than
+  `sentinel-2-l2a`, where the CLI only warns.
 - `imagery true-color --red R --green G --blue B OUT.tif`: natural-colour
   8-bit RGB GeoTIFF (RGBA with `--alpha`) for print or screen. The tone
   curve acts on luminance only (black point at a low percentile, white
